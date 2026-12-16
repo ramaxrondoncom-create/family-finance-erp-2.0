@@ -5295,8 +5295,13 @@ const CLOUD_CFG_KEY='ffe_supabase_config_v1';
 const CLOUD_OWNER_KEY='ffe_cloud_owner_v1';
 const CLOUD_VERSION_KEY='ffe_cloud_version_v1';
 const CLOUD_DIRTY_KEY='ffe_cloud_dirty_v1';
-let sb=null, cloudUser=null, cloudReady=false, cloudBusy=false, cloudTimer=null;
-let cloudBaseVersion=0, cloudChannel=null, cloudConflict=null, cloudAuthMode='login';
+const CLOUD_BASE_KEY='ffe_cloud_base_snapshot_v1';
+const CLOUD_QUEUE_KEY='ffe_cloud_queue_v1';
+const CLOUD_DEVICE_KEY='ffe_cloud_device_v1';
+let sb=null, cloudUser=null, cloudReady=false, cloudBusy=false, cloudTimer=null, cloudWorker=null, cloudPullTimer=null;
+let cloudBaseVersion=0, cloudChannel=null, cloudConflict=null, cloudAuthMode='login', cloudApplyingRemote=false;
+const CLOUD_ARRAYS=['accounts','transactions','bills','cards','cardPurchases','cardPayments','debts','debtPlans','inventory','inventoryMoves','shopping','budgets','assets','investments','snapshots','notifications','chat','audit','customCategories','responsibles','establishments','trips'];
+const CLOUD_DEVICE_ID=(()=>{let id=localStorage.getItem(CLOUD_DEVICE_KEY);if(!id){id=(crypto.randomUUID?crypto.randomUUID():uid());localStorage.setItem(CLOUD_DEVICE_KEY,id);}return id;})();
 const CLOUD_TABLE='family_finance_data';
 const cloudStatus=(label,kind='gray')=>{
   const el=document.getElementById('cloud-status');
@@ -5421,7 +5426,7 @@ async function authenticateCloud(signup,msg){
 async function startOfflineMode(){
   cloudUser=null;cloudReady=false;currentUser='offline';
   document.getElementById('auth').style.display='none';document.getElementById('app').classList.add('active');
-  setCloudStatus('Offline — somente dispositivo','amber');bootApp();
+  setCloudStatus('Offline','amber');bootApp();
 }
 async function onCloudAuthenticated(user){
   cloudUser=user;cloudReady=false;currentUser=user.email||user.id;
@@ -5429,8 +5434,8 @@ async function onCloudAuthenticated(user){
   cloudStatus('Conectando…','blue');bootApp();
   await initializeCloudData();
   setupRealtime();
-  window.addEventListener('online',()=>{if(cloudUser){setCloudStatus('Sincronizando…','blue');if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')pushCloud(false);else pullCloud();}});
-  window.addEventListener('offline',()=>setCloudStatus('Offline — alterações guardadas','amber'));
+  if(!window.__ffeCloudNetworkHooks){window.__ffeCloudNetworkHooks=true;window.addEventListener('online',()=>{if(cloudUser){setCloudStatus('Sincronizando','blue');if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(50);else pullCloud();}});window.addEventListener('offline',()=>setCloudStatus('Offline','amber'));}
+  window.addEventListener('storage',e=>{if(e.key===DB_KEY&&cloudUser&&!cloudApplyingRemote){try{db=normalizeCloudDB(JSON.parse(e.newValue||'{}'));scheduleCloudSync(250);}catch(err){console.warn(err);}}});
 }
 async function initializeCloudData(){
   try{
@@ -5446,11 +5451,12 @@ async function initializeCloudData(){
         return;
       }
       if(sameAccount&&localDirty){
-        showCloudConflict(data,'Este dispositivo possui alterações locais ainda não confirmadas e a nuvem já contém outra versão.');
-        return;
+        cloudBaseVersion=Number(data.version||1);saveCloudBase(normalizeCloudDB(data.payload));
+        cloudReady=true;setCloudStatus('Sincronizando','blue');
+        setCloudQueue(db);scheduleCloudSync(80);setupRealtime();return;
       }
       db=normalizeCloudDB(data.payload);saveLocalOnly();
-      cloudBaseVersion=Number(data.version||1);
+      cloudBaseVersion=Number(data.version||1);saveCloudBase(db);
     }else{
       if(localHasData){
         const ok=confirm('Não há dados na nuvem para esta conta. Deseja migrar os dados deste dispositivo? Um backup JSON será baixado antes da migração.');
@@ -5466,74 +5472,116 @@ async function initializeCloudData(){
     }
     localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);
     localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));
-    localStorage.removeItem(CLOUD_DIRTY_KEY);
+    if(!localStorage.getItem(CLOUD_BASE_KEY))saveCloudBase(db);
+    localStorage.removeItem(CLOUD_DIRTY_KEY);localStorage.removeItem(CLOUD_QUEUE_KEY);
     cloudReady=true;setCloudStatus('Sincronizado','green');render();
   }catch(e){console.error(e);cloudReady=false;setCloudStatus('Erro de conexão','red');toast('Não foi possível carregar os dados da nuvem: '+e.message,'err');}
 }
-function scheduleCloudSync(){
-  if(!cloudUser||!cloudReady)return;
-  localStorage.setItem(CLOUD_DIRTY_KEY,'1');
-  if(!navigator.onLine){setCloudStatus('Offline — pendente','amber');return;}
-  clearTimeout(cloudTimer);setCloudStatus('Alterações pendentes…','blue');
-  cloudTimer=setTimeout(()=>pushCloud(false),1200);
-}
-async function pushCloud(forceReplace=false){
-  if(!cloudUser||!sb||!navigator.onLine||cloudBusy||!cloudReady)return;
-  cloudBusy=true;setCloudStatus('Sincronizando…','blue');
-  try{
-    const payload=JSON.parse(JSON.stringify(db));payload.auth={username:'cloud-user',passwordHash:null};
-    let result;
-    if(cloudBaseVersion===0){
-      result=await sb.from(CLOUD_TABLE).insert({user_id:cloudUser.id,payload,version:1}).select('version').single();
-    }else{
-      let q=sb.from(CLOUD_TABLE).update({payload,version:cloudBaseVersion+1,updated_at:new Date().toISOString()}).eq('user_id',cloudUser.id);
-      if(!forceReplace)q=q.eq('version',cloudBaseVersion);
-      else q=q.eq('version',cloudBaseVersion);
-      result=await q.select('version').maybeSingle();
+function cloudClone(x){return JSON.parse(JSON.stringify(x??null));}
+function cloudStable(x){if(Array.isArray(x))return '['+x.map(cloudStable).join(',')+']';if(x&&typeof x==='object')return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+cloudStable(x[k])).join(',')+'}';return JSON.stringify(x);}
+function saveCloudBase(value){try{localStorage.setItem(CLOUD_BASE_KEY,JSON.stringify(value));}catch(e){console.warn('Não foi possível guardar a base de comparação:',e);}}
+function getCloudBase(){try{return JSON.parse(localStorage.getItem(CLOUD_BASE_KEY)||'null');}catch(e){return null;}}
+function setCloudQueue(value){try{localStorage.setItem(CLOUD_QUEUE_KEY,JSON.stringify({device:CLOUD_DEVICE_ID,queuedAt:new Date().toISOString(),payload:value}));localStorage.setItem(CLOUD_DIRTY_KEY,'1');}catch(e){console.error(e);}}
+function cloudMerge3(base,local,remote){
+  const merged=cloudClone(remote||emptyDB()), conflicts=[];
+  const b=base||emptyDB(), l=local||emptyDB(), r=remote||emptyDB();
+  for(const key of CLOUD_ARRAYS){
+    const keyOf=(x,i)=>String(x?.id??('__legacy__'+i+'_'+cloudStable(x)));
+    const bm=new Map((b[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const lm=new Map((l[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const rm=new Map((r[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const out=new Map(rm);
+    const ids=new Set([...bm.keys(),...lm.keys(),...rm.keys()]);
+    for(const id of ids){
+      const bv=bm.get(id),lv=lm.get(id),rv=rm.get(id),lc=cloudStable(lv)!==cloudStable(bv),rc=cloudStable(rv)!==cloudStable(bv);
+      if(!lc)continue;
+      if(!rc){if(lv===undefined)out.delete(id);else out.set(id,cloudClone(lv));continue;}
+      if(cloudStable(lv)===cloudStable(rv))continue;
+      // Same record changed on both devices: preserve both revisions under distinct IDs.
+      if(lv!==undefined&&rv!==undefined){const copy=cloudClone(lv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:CLOUD_DEVICE_ID,detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:lv,remote:rv,preservedCopyId:copy.id});}
+      else if(lv===undefined&&rv!==undefined){const copy=cloudClone(rv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:'remote',detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:null,remote:rv,preservedCopyId:copy.id,kind:'delete-vs-edit'});}
+      else if(lv!==undefined&&rv===undefined){const copy=cloudClone(lv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:CLOUD_DEVICE_ID,detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:lv,remote:null,preservedCopyId:copy.id,kind:'edit-vs-delete'});}
     }
-    if(result.error)throw result.error;
-    if(!result.data){
+    merged[key]=Array.from(out.values());
+  }
+  // For non-collection fields, merge only when one side differs from the common base.
+  for(const key of Object.keys({...b,...l,...r}))if(!CLOUD_ARRAYS.includes(key)){
+    const bc=cloudStable(b[key]),lc=cloudStable(l[key]),rc=cloudStable(r[key]);
+    if(lc!==bc&&rc===bc)merged[key]=cloudClone(l[key]);
+    else if(lc!==bc&&rc!==bc&&lc!==rc&&key!=='meta'&&key!=='settings'){
+      merged[key]=cloudClone(l[key]);conflicts.push({collection:key,id:'__document__',local:l[key],remote:r[key],kind:'document-field'});
+    }else if(key==='settings'||key==='meta')merged[key]=Object.assign({},r[key]||{},(lc!==bc?l[key]:{}));
+  }
+  merged.auth={username:'cloud-user',passwordHash:null};
+  return {payload:normalizeCloudDB(merged),conflicts};
+}
+function scheduleCloudSync(delay=1100){
+  if(!cloudUser||!cloudReady||cloudApplyingRemote)return;
+  setCloudQueue(db);
+  if(!navigator.onLine){setCloudStatus('Offline','amber');return;}
+  clearTimeout(cloudTimer);setCloudStatus('Sincronizando','blue');
+  cloudTimer=setTimeout(()=>{cloudWorker=cloudWorker?cloudWorker.then(()=>processCloudQueue()):processCloudQueue();},delay);
+}
+async function processCloudQueue(){
+  if(!cloudUser||!sb||!cloudReady||!navigator.onLine||cloudBusy)return;
+  cloudBusy=true;setCloudStatus('Sincronizando','blue');
+  try{
+    for(let attempt=0;attempt<6;attempt++){
+      const queued=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'null')?.payload||cloudClone(db);}catch(e){return cloudClone(db);}})();
       const {data:remote,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
       if(error)throw error;
-      showCloudConflict(remote,'A versão na nuvem mudou desde a última sincronização. Para evitar sobrescrita, a gravação foi interrompida.');
+      let payload=queued, nextVersion=1, conflicts=[];
+      if(remote){
+        const base=getCloudBase()||normalizeCloudDB(remote.payload);
+        if(Number(remote.version)!==cloudBaseVersion||cloudStable(remote.payload)!==cloudStable(base)){
+          const result=cloudMerge3(base,queued,normalizeCloudDB(remote.payload));payload=result.payload;conflicts=result.conflicts;
+        }
+        nextVersion=Number(remote.version)+1;
+        const saved=await sb.from(CLOUD_TABLE).update({payload,version:nextVersion,updated_at:new Date().toISOString()}).eq('user_id',cloudUser.id).eq('version',Number(remote.version)).select('version').maybeSingle();
+        if(saved.error)throw saved.error;
+        if(!saved.data)continue;
+        cloudBaseVersion=Number(saved.data.version);
+      }else{
+        const inserted=await sb.from(CLOUD_TABLE).insert({user_id:cloudUser.id,payload,version:1}).select('version').maybeSingle();
+        if(inserted.error){if(inserted.error.code==='23505')continue;throw inserted.error;}
+        cloudBaseVersion=Number(inserted.data.version||1);
+      }
+      // Preserve edits made locally while the request was in flight.
+      const latest=cloudClone(db);
+      if(cloudStable(latest)!==cloudStable(queued)){
+        const rebased=cloudMerge3(queued,latest,payload);db=rebased.payload;saveLocalOnly();setCloudQueue(db);
+      }else if(cloudStable(db)!==cloudStable(payload)){
+        cloudApplyingRemote=true;db=normalizeCloudDB(payload);saveLocalOnly();render();cloudApplyingRemote=false;
+      }
+      saveCloudBase(payload);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);
+      const stillDirty=localStorage.getItem(CLOUD_DIRTY_KEY)==='1'&&cloudStable((()=>{try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'{}').payload}catch(e){return null}})())!==cloudStable(payload);
+      if(stillDirty){setCloudStatus('Sincronizando','blue');setTimeout(()=>scheduleCloudSync(100),80);}else{localStorage.removeItem(CLOUD_DIRTY_KEY);localStorage.removeItem(CLOUD_QUEUE_KEY);setCloudStatus('Sincronizado','green');}
+      if(conflicts.length){console.warn('Conflitos de mesmo registro preservados para revisão:',conflicts);toast(`${conflicts.length} alteração(ões) no mesmo registro foram preservadas em cópias identificadas para revisão.`,'warn',7000);}
       return;
     }
-    cloudBaseVersion=Number(result.data.version);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));
-    localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);localStorage.removeItem(CLOUD_DIRTY_KEY);
-    setCloudStatus('Sincronizado','green');
-  }catch(e){
-    console.error(e);
-    if(e.code==='23505'||e.code==='409'){
-      const {data:remote}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
-      showCloudConflict(remote,'Outro dispositivo criou ou alterou a base ao mesmo tempo. Nenhum registro foi descartado.');
-    }else{setCloudStatus('Erro — tentar novamente','red');}
-  }finally{cloudBusy=false;}
+    throw new Error('A nuvem está recebendo muitas alterações simultâneas. A fila continuará tentando automaticamente.');
+  }catch(e){console.error('Fila de sincronização:',e);setCloudStatus(navigator.onLine?'Erro':'Offline',navigator.onLine?'red':'amber');}
+  finally{cloudBusy=false;}
 }
+async function pushCloud(){return processCloudQueue();}
 async function pullCloud(){
   if(!cloudUser||!sb||!navigator.onLine||cloudBusy)return;
   try{
     const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
     if(error)throw error;if(!data)return;
-    const dirty=localStorage.getItem(CLOUD_DIRTY_KEY)==='1';
-    if(dirty||Number(data.version)!==cloudBaseVersion){
-      if(dirty){showCloudConflict(data,'Existem alterações locais pendentes e outra versão foi detectada na nuvem.');return;}
-      db=normalizeCloudDB(data.payload);saveLocalOnly();cloudBaseVersion=Number(data.version);
-      localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));render();setCloudStatus('Sincronizado','green');
-    }
-  }catch(e){console.error(e);setCloudStatus('Erro de sincronização','red');}
+    if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1'){scheduleCloudSync(100);return;}
+    if(Number(data.version)!==cloudBaseVersion){cloudApplyingRemote=true;db=normalizeCloudDB(data.payload);saveLocalOnly();saveCloudBase(db);cloudBaseVersion=Number(data.version);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));cloudApplyingRemote=false;render();}
+    setCloudStatus('Sincronizado','green');
+  }catch(e){cloudApplyingRemote=false;console.error(e);setCloudStatus('Erro','red');}
 }
 function setupRealtime(){
   if(!sb||!cloudUser)return;
   if(cloudChannel)sb.removeChannel(cloudChannel);
   cloudChannel=sb.channel('family-finance-'+cloudUser.id)
-    .on('postgres_changes',{event:'UPDATE',schema:'public',table:CLOUD_TABLE,filter:'user_id=eq.'+cloudUser.id},payload=>{
-      if(Number(payload.new.version)===cloudBaseVersion)return;
-      if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1'){
-        showCloudConflict(payload.new,'Outro dispositivo atualizou os dados enquanto existem alterações locais.');
-      }else{
-        db=normalizeCloudDB(payload.new.payload);saveLocalOnly();cloudBaseVersion=Number(payload.new.version);
-        localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));render();setCloudStatus('Sincronizado','green');
-      }
+    .on('postgres_changes',{event:'*',schema:'public',table:CLOUD_TABLE,filter:'user_id=eq.'+cloudUser.id},payload=>{
+      if(payload.eventType==='DELETE')return;
+      const version=Number(payload.new?.version||0);if(!version||version===cloudBaseVersion)return;
+      clearTimeout(cloudPullTimer);cloudPullTimer=setTimeout(()=>{if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(100);else pullCloud();},450);
     }).subscribe();
 }
 function saveDBCloudSafe(){
@@ -5568,4 +5616,5 @@ init();
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6a6fbfb396ed89c',t:'MTc5NzM1MzgxNA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a6fbfb396ed89c',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
+
 
