@@ -5294,85 +5294,322 @@ function bootApp() {
 const CLOUD_CFG_KEY='ffe_supabase_config_v1';
 const CLOUD_OWNER_KEY='ffe_cloud_owner_v1';
 const CLOUD_VERSION_KEY='ffe_cloud_version_v1';
-const CLOUD_BASE_KEY='ffe_cloud_base_snapshot_v2';
-const CLOUD_QUEUE_KEY='ffe_cloud_ops_queue_v2';
-const CLOUD_CONFLICTS_KEY='ffe_cloud_conflicts_v2';
+const CLOUD_DIRTY_KEY='ffe_cloud_dirty_v1';
+const CLOUD_BASE_KEY='ffe_cloud_base_snapshot_v1';
+const CLOUD_QUEUE_KEY='ffe_cloud_queue_v1';
 const CLOUD_DEVICE_KEY='ffe_cloud_device_v1';
 let sb=null, cloudUser=null, cloudReady=false, cloudBusy=false, cloudTimer=null, cloudWorker=null, cloudPullTimer=null;
-let cloudBaseVersion=0, cloudChannel=null, cloudApplyingRemote=false, cloudBooted=false;
+let cloudBaseVersion=0, cloudChannel=null, cloudConflict=null, cloudAuthMode='login', cloudApplyingRemote=false;
 const CLOUD_ARRAYS=['accounts','transactions','bills','cards','cardPurchases','cardPayments','debts','debtPlans','inventory','inventoryMoves','shopping','budgets','assets','investments','snapshots','notifications','chat','audit','customCategories','responsibles','establishments','trips'];
 const CLOUD_DEVICE_ID=(()=>{let id=localStorage.getItem(CLOUD_DEVICE_KEY);if(!id){id=(crypto.randomUUID?crypto.randomUUID():uid());localStorage.setItem(CLOUD_DEVICE_KEY,id);}return id;})();
 const CLOUD_TABLE='family_finance_data';
-const cloudStatus=(label,kind='gray')=>{const el=document.getElementById('cloud-status');if(el){el.className='pill '+kind;el.textContent='● '+label;}};
-const setCloudStatus=cloudStatus;
+const cloudStatus=(label,kind='gray')=>{
+  const el=document.getElementById('cloud-status');
+  if(el){el.className='pill '+kind;el.textContent='● '+label;}
+};
 const getCloudConfig=()=>{try{return JSON.parse(localStorage.getItem(CLOUD_CFG_KEY)||'null')}catch(e){return null}};
-function hasFinancialData(x=db){return CLOUD_ARRAYS.some(k=>Array.isArray(x?.[k])&&x[k].length>0);}
+const setCloudStatus=(label,kind)=>cloudStatus(label,kind);
+function hasFinancialData(x=db){
+  const keys=['accounts','transactions','bills','cards','cardPurchases','cardPayments','debts','debtPlans','inventory','inventoryMoves','shopping','budgets','assets','investments','snapshots','notifications','chat','audit','trips'];
+  return keys.some(k=>Array.isArray(x?.[k])&&x[k].length>0);
+}
+function downloadLocalSafetyCopy(){
+  const blob=new Blob([JSON.stringify(db,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='family-finance-backup-antes-da-sincronizacao-'+todaySP()+'.json';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+function showCloudConflict(remoteRow,reason){
+  cloudConflict=remoteRow;
+  cloudReady=false;
+  setCloudStatus('Conflito — ação necessária','amber');
+  const old=document.getElementById('cloud-conflict-modal');if(old)old.remove();
+  const box=document.createElement('div');box.id='cloud-conflict-modal';box.className='cloud-conflict';
+  box.innerHTML=`<div class="card">
+    <h3 style="font-size:17px;margin-bottom:10px">⚠️ Conflito de sincronização</h3>
+    <p class="mini" style="line-height:1.6;margin-bottom:12px">${esc(reason)}<br><br>Os dados locais e os dados da nuvem foram preservados. Nenhuma versão será substituída sem sua escolha.</p>
+    <div class="alert warn">Antes de escolher, será baixada uma cópia de segurança dos dados deste dispositivo.</div>
+    <div class="cloud-actions">
+      <button class="btn primary" id="cloud-use-remote">Usar versão da nuvem neste dispositivo</button>
+      <button class="btn" id="cloud-use-local">Substituir nuvem pela versão deste dispositivo</button>
+      <button class="btn ghost" id="cloud-later">Decidir depois</button>
+    </div>
+  </div>`;
+  document.body.appendChild(box);
+  document.getElementById('cloud-use-remote').onclick=async()=>{
+    downloadLocalSafetyCopy();
+    db=normalizeCloudDB(remoteRow?.payload||emptyDB());saveLocalOnly();
+    cloudBaseVersion=Number(remoteRow?.version||0);
+    localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);
+    localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));
+    localStorage.removeItem(CLOUD_DIRTY_KEY);
+    box.remove();cloudReady=true;setCloudStatus('Sincronizado','green');render();
+  };
+  document.getElementById('cloud-use-local').onclick=async()=>{
+    downloadLocalSafetyCopy();
+    const ok=confirm('Confirma substituir integralmente os dados da nuvem pelos dados deste dispositivo? A cópia local de segurança será baixada antes. Esta ação afetará os demais dispositivos.');
+    if(!ok)return;
+    box.remove();cloudReady=true;cloudBaseVersion=Number(remoteRow?.version||0);
+    await pushCloud(true);
+  };
+  document.getElementById('cloud-later').onclick=()=>{box.remove();setCloudStatus('Conflito pendente','amber');};
+}
+function saveLocalOnly(){
+  try{localStorage.setItem(DB_KEY,JSON.stringify(db));}catch(e){console.error(e);}
+}
+function normalizeCloudDB(payload){
+  const base=emptyDB(), parsed=(payload&&typeof payload==='object')?payload:{};
+  const out=Object.assign(base,parsed);
+  ['accounts','transactions','bills','cards','cardPurchases','cardPayments','debts','debtPlans','inventory','inventoryMoves','shopping','budgets','assets','investments','snapshots','notifications','chat','audit','customCategories','responsibles','establishments','trips'].forEach(k=>{if(!Array.isArray(out[k]))out[k]=[]});
+  out.settings=Object.assign(base.settings,out.settings||{});out.meta=Object.assign(base.meta,out.meta||{});
+  out.trips=typeof normalizeTravelCollection==='function'?normalizeTravelCollection(out.trips):out.trips;
+  // Nunca transportar credenciais antigas do login local.
+  out.auth={username:'cloud-user',passwordHash:null};
+  return out;
+}
+function renderCloudAuth(){
+  const body=document.getElementById('auth-body');if(!body)return;
+  const cfg=getCloudConfig();
+  body.innerHTML=`
+    <div class="cloud-auth-config">
+      <b style="font-size:12px">Configuração do Supabase</b>
+      <div class="field"><label>URL do projeto</label><input id="sb-url" type="text" placeholder="https://SEU-PROJETO.supabase.co" value="${esc(cfg?.url||'')}"></div>
+      <div class="field"><label>Chave pública (anon / publishable)</label><input id="sb-key" type="text" placeholder="sb_publishable_... ou chave anon" value="${esc(cfg?.key||'')}"></div>
+      <small>Use somente a chave pública do projeto. Nunca cole aqui a chave service_role/secret. A configuração fica salva neste navegador.</small>
+      <button class="btn sm" id="sb-save-config">Salvar configuração</button>
+    </div>
+    <div class="field"><label>E-mail</label><input id="sb-email" type="email" autocomplete="username" placeholder="seuemail@exemplo.com"></div>
+    <div class="field" style="margin-top:10px"><label>Senha</label><input id="sb-password" type="password" autocomplete="current-password" placeholder="Senha da sua conta"></div>
+    <div class="cloud-actions">
+      <button class="btn primary" id="sb-login">Entrar</button>
+      <button class="btn" id="sb-signup">Criar conta</button>
+    </div>
+    <div id="sb-auth-message" class="mini" style="margin-top:12px"></div>
+    <button class="btn ghost sm" id="sb-offline" style="width:100%;margin-top:12px">Continuar somente neste dispositivo (offline)</button>`;
+  const msg=t=>{const el=document.getElementById('sb-auth-message');if(el)el.textContent=t;};
+  document.getElementById('sb-save-config').onclick=async()=>{
+    const url=document.getElementById('sb-url').value.trim(),key=document.getElementById('sb-key').value.trim();
+    if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)||!key){msg('Informe uma URL válida do projeto e a chave pública.');return;}
+    if(/service_role|secret/i.test(key)){msg('Chave administrativa não permitida. Use anon/publishable.');return;}
+    localStorage.setItem(CLOUD_CFG_KEY,JSON.stringify({url,key}));msg('Configuração salva. Recarregando conexão…');
+    await connectSupabase();
+  };
+  document.getElementById('sb-login').onclick=()=>authenticateCloud(false,msg);
+  document.getElementById('sb-signup').onclick=()=>authenticateCloud(true,msg);
+  document.getElementById('sb-password').onkeydown=e=>{if(e.key==='Enter')authenticateCloud(false,msg)};
+  document.getElementById('sb-offline').onclick=()=>startOfflineMode();
+  if(!cfg)msg('Configure o Supabase para ativar o acesso por e-mail e a sincronização entre dispositivos.');
+}
+async function connectSupabase(){
+  const cfg=getCloudConfig();if(!cfg?.url||!cfg?.key)return false;
+  try{
+    const mod=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+    sb=mod.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    return true;
+  }catch(e){console.error(e);authError('Não foi possível carregar a biblioteca Supabase. Verifique a conexão com a internet.');return false;}
+}
+async function authenticateCloud(signup,msg){
+  const cfg=getCloudConfig();
+  if(!cfg?.url||!cfg?.key){msg('Configure primeiro a URL e a chave pública do Supabase.');return;}
+  if(!sb&&!await connectSupabase())return;
+  const email=document.getElementById('sb-email').value.trim(),password=document.getElementById('sb-password').value;
+  if(!email||password.length<8){msg('Informe e-mail válido e senha com pelo menos 8 caracteres.');return;}
+  msg(signup?'Criando conta…':'Entrando…');
+  try{
+    const result=signup?await sb.auth.signUp({email,password}):await sb.auth.signInWithPassword({email,password});
+    if(result.error)throw result.error;
+    if(signup&&!result.data.session){msg('Cadastro criado. Confirme o e-mail enviado pelo Supabase e depois faça login.');return;}
+    if(result.data.session)await onCloudAuthenticated(result.data.session.user);
+    else msg('Autenticação iniciada. Verifique seu e-mail.');
+  }catch(e){msg('Falha na autenticação: '+(e.message||'erro desconhecido'));}
+}
+async function startOfflineMode(){
+  cloudUser=null;cloudReady=false;currentUser='offline';
+  document.getElementById('auth').style.display='none';document.getElementById('app').classList.add('active');
+  setCloudStatus('Offline','amber');bootApp();
+}
+async function onCloudAuthenticated(user){
+  cloudUser=user;cloudReady=false;currentUser=user.email||user.id;
+  document.getElementById('auth').style.display='none';document.getElementById('app').classList.add('active');
+  cloudStatus('Conectando…','blue');bootApp();
+  await initializeCloudData();
+  setupRealtime();
+  if(!window.__ffeCloudNetworkHooks){window.__ffeCloudNetworkHooks=true;window.addEventListener('online',()=>{if(cloudUser){setCloudStatus('Sincronizando','blue');if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(50);else pullCloud();}});window.addEventListener('offline',()=>setCloudStatus('Offline','amber'));}
+  window.addEventListener('storage',e=>{if(e.key===DB_KEY&&cloudUser&&!cloudApplyingRemote){try{db=normalizeCloudDB(JSON.parse(e.newValue||'{}'));scheduleCloudSync(250);}catch(err){console.warn(err);}}});
+}
+async function initializeCloudData(){
+  try{
+    const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
+    if(error)throw error;
+    const localOwner=localStorage.getItem(CLOUD_OWNER_KEY);
+    const localDirty=localStorage.getItem(CLOUD_DIRTY_KEY)==='1';
+    const localHasData=hasFinancialData(db);
+    if(data){
+      const sameAccount=localOwner===cloudUser.id;
+      if(!sameAccount&&localHasData){
+        showCloudConflict(data,'Há dados financeiros neste dispositivo e também há uma base na nuvem. Escolha explicitamente qual versão utilizar.');
+        return;
+      }
+      if(sameAccount&&localDirty){
+        cloudBaseVersion=Number(data.version||1);saveCloudBase(normalizeCloudDB(data.payload));
+        cloudReady=true;setCloudStatus('Sincronizando','blue');
+        setCloudQueue(db);scheduleCloudSync(80);setupRealtime();return;
+      }
+      db=normalizeCloudDB(data.payload);saveLocalOnly();
+      cloudBaseVersion=Number(data.version||1);saveCloudBase(db);
+    }else{
+      if(localHasData){
+        const ok=confirm('Não há dados na nuvem para esta conta. Deseja migrar os dados deste dispositivo? Um backup JSON será baixado antes da migração.');
+        if(!ok){cloudReady=false;setCloudStatus('Migração pendente','amber');return;}
+        downloadLocalSafetyCopy();
+        cloudBaseVersion=0;
+        cloudReady=true;
+        await pushCloud(false);
+        if(!cloudReady)return;
+      }else{
+        db=emptyDB();cloudBaseVersion=0;cloudReady=true;await pushCloud(false);
+      }
+    }
+    localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);
+    localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));
+    if(!localStorage.getItem(CLOUD_BASE_KEY))saveCloudBase(db);
+    localStorage.removeItem(CLOUD_DIRTY_KEY);localStorage.removeItem(CLOUD_QUEUE_KEY);
+    cloudReady=true;setCloudStatus('Sincronizado','green');render();
+  }catch(e){console.error(e);cloudReady=false;setCloudStatus('Erro de conexão','red');toast('Não foi possível carregar os dados da nuvem: '+e.message,'err');}
+}
 function cloudClone(x){return JSON.parse(JSON.stringify(x??null));}
 function cloudStable(x){if(Array.isArray(x))return '['+x.map(cloudStable).join(',')+']';if(x&&typeof x==='object')return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+cloudStable(x[k])).join(',')+'}';return JSON.stringify(x);}
-function normalizeCloudDB(payload){const base=emptyDB(),parsed=(payload&&typeof payload==='object')?payload:{};const out=Object.assign(base,parsed);[...CLOUD_ARRAYS].forEach(k=>{if(!Array.isArray(out[k]))out[k]=[]});out.settings=Object.assign(base.settings,out.settings||{});out.meta=Object.assign(base.meta,out.meta||{});out.trips=typeof normalizeTravelCollection==='function'?normalizeTravelCollection(out.trips):out.trips;out.auth={username:'cloud-user',passwordHash:null};return out;}
-function saveLocalOnly(){try{localStorage.setItem(DB_KEY,JSON.stringify(db));}catch(e){console.error('Falha ao salvar base local',e);}}
-function saveCloudBase(value){try{localStorage.setItem(CLOUD_BASE_KEY,JSON.stringify(normalizeCloudDB(value)));}catch(e){console.error('Falha ao salvar snapshot de sincronização',e);}}
-function getCloudBase(){try{const x=JSON.parse(localStorage.getItem(CLOUD_BASE_KEY)||'null');return x?normalizeCloudDB(x):null;}catch(e){return null;}}
-function downloadJSON(name,obj){const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name+'-'+todaySP()+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);}
-function downloadLocalSafetyCopy(){downloadJSON('family-finance-backup-seguranca',db);}
-function ensureCloudIds(value){for(const k of CLOUD_ARRAYS){for(const row of (value[k]||[])){if(!row.id)row.id=(crypto.randomUUID?crypto.randomUUID():uid());}}}
-function cloudRecordMap(arr){const m=new Map();(arr||[]).forEach((row,i)=>{const id=String(row?.id||'');if(id)m.set(id,row);else console.warn('Registro sem ID ignorado na sincronização segura',i,row);});return m;}
-function cloudOpId(collection,id,before,after){const raw=CLOUD_DEVICE_ID+'|'+collection+'|'+id+'|'+cloudStable(before)+'|'+cloudStable(after);let h=2166136261;for(let i=0;i<raw.length;i++){h^=raw.charCodeAt(i);h=Math.imul(h,16777619);}return 'op-'+(h>>>0).toString(16)+'-'+CLOUD_DEVICE_ID.slice(0,12);}
-function buildCloudOps(baseValue,currentValue){const base=normalizeCloudDB(baseValue||emptyDB()),current=normalizeCloudDB(currentValue||emptyDB()),ops=[];ensureCloudIds(current);
-  for(const collection of CLOUD_ARRAYS){const b=cloudRecordMap(base[collection]),c=cloudRecordMap(current[collection]);const ids=new Set([...b.keys(),...c.keys()]);for(const id of ids){const before=b.get(id),after=c.get(id);if(cloudStable(before)===cloudStable(after))continue;ops.push({op_id:cloudOpId(collection,id,before,after),device_id:CLOUD_DEVICE_ID,collection,record_id:id,base_record:before===undefined?null:cloudClone(before),record_data:after===undefined?null:cloudClone(after),deleted:after===undefined});}}
-  for(const collection of ['settings','meta']){if(cloudStable(base[collection])!==cloudStable(current[collection]))ops.push({op_id:cloudOpId(collection,'__'+collection,base[collection],current[collection]),device_id:CLOUD_DEVICE_ID,collection,record_id:'__'+collection,base_record:cloudClone(base[collection]),record_data:cloudClone(current[collection]),deleted:false});}
-  return ops;
-}
-function readCloudQueue(){try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'[]')||[]}catch(e){return[];}}
-function writeCloudQueue(q){localStorage.setItem(CLOUD_QUEUE_KEY,JSON.stringify(q));}
-function hasLocalCloudChanges(){const base=getCloudBase();if(!base)return hasFinancialData(db);return buildCloudOps(base,db).length>0;}
-function renderCloudAuth(){const body=document.getElementById('auth-body');if(!body)return;const cfg=getCloudConfig();body.innerHTML=`<div class="cloud-auth-config"><b style="font-size:12px">Configuração do Supabase</b><div class="field"><label>URL do projeto</label><input id="sb-url" type="text" placeholder="https://SEU-PROJETO.supabase.co" value="${esc(cfg?.url||'')}"></div><div class="field"><label>Chave pública (anon / publishable)</label><input id="sb-key" type="text" placeholder="sb_publishable_... ou chave anon" value="${esc(cfg?.key||'')}"></div><small>Use somente a chave pública. Nunca informe service_role/secret.</small><button class="btn sm" id="sb-save-config">Salvar configuração</button></div><div class="field"><label>E-mail</label><input id="sb-email" type="email" autocomplete="username" placeholder="seuemail@exemplo.com"></div><div class="field" style="margin-top:10px"><label>Senha</label><input id="sb-password" type="password" autocomplete="current-password" placeholder="Senha da sua conta"></div><div class="cloud-actions"><button class="btn primary" id="sb-login">Entrar</button><button class="btn" id="sb-signup">Criar conta</button></div><div id="sb-auth-message" class="mini" style="margin-top:12px"></div><button class="btn ghost sm" id="sb-offline" style="width:100%;margin-top:12px">Continuar somente neste dispositivo (offline)</button>`;
-  const msg=t=>{const el=document.getElementById('sb-auth-message');if(el)el.textContent=t;};
-  document.getElementById('sb-save-config').onclick=async()=>{const url=document.getElementById('sb-url').value.trim(),key=document.getElementById('sb-key').value.trim();if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)||!key){msg('Informe URL válida e chave pública.');return;}if(/service_role|secret/i.test(key)){msg('Chave administrativa não permitida.');return;}localStorage.setItem(CLOUD_CFG_KEY,JSON.stringify({url,key}));msg('Configuração salva.');await connectSupabase();};
-  document.getElementById('sb-login').onclick=()=>authenticateCloud(false,msg);document.getElementById('sb-signup').onclick=()=>authenticateCloud(true,msg);document.getElementById('sb-password').onkeydown=e=>{if(e.key==='Enter')authenticateCloud(false,msg)};document.getElementById('sb-offline').onclick=()=>startOfflineMode();if(!cfg)msg('Configure o Supabase para sincronizar seus dispositivos.');}
-async function connectSupabase(){const cfg=getCloudConfig();if(!cfg?.url||!cfg?.key)return false;try{const mod=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');sb=mod.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});return true;}catch(e){console.error(e);authError('Não foi possível conectar à biblioteca Supabase.');return false;}}
-async function authenticateCloud(signup,msg){const cfg=getCloudConfig();if(!cfg?.url||!cfg?.key){msg('Configure primeiro o Supabase.');return;}if(!sb&&!await connectSupabase())return;const email=document.getElementById('sb-email').value.trim(),password=document.getElementById('sb-password').value;if(!email||password.length<8){msg('Informe e-mail válido e senha com pelo menos 8 caracteres.');return;}msg(signup?'Criando conta…':'Entrando…');try{const result=signup?await sb.auth.signUp({email,password}):await sb.auth.signInWithPassword({email,password});if(result.error)throw result.error;if(signup&&!result.data.session){msg('Cadastro criado. Confirme o e-mail e depois entre.');return;}if(result.data.session)await onCloudAuthenticated(result.data.session.user);else msg('Verifique seu e-mail.');}catch(e){msg('Falha na autenticação: '+(e.message||'erro desconhecido'));}}
-function showMigrationChoice(remotePayload,reason,onImport){const old=document.getElementById('cloud-migration-modal');if(old)old.remove();const box=document.createElement('div');box.id='cloud-migration-modal';box.className='cloud-conflict';box.innerHTML=`<div class="card"><h3>Proteção de dados locais</h3><p class="mini" style="line-height:1.6">${esc(reason)} Os dados remotos não serão substituídos automaticamente. Um backup local será baixado antes de qualquer importação.</p><div class="cloud-actions"><button class="btn primary" id="cloud-import-local">Importar registros locais sem sobrescrever a nuvem</button><button class="btn" id="cloud-use-remote-only">Usar nuvem neste dispositivo</button></div></div>`;document.body.appendChild(box);box.querySelector('#cloud-import-local').onclick=async()=>{downloadLocalSafetyCopy();box.remove();await onImport();};box.querySelector('#cloud-use-remote-only').onclick=()=>{downloadLocalSafetyCopy();db=normalizeCloudDB(remotePayload);saveLocalOnly();saveCloudBase(db);localStorage.removeItem(CLOUD_QUEUE_KEY);box.remove();finishCloudBoot();};}
-function finishCloudBoot(){cloudReady=true;cloudBooted=true;localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));setCloudStatus('Sincronizado','green');document.getElementById('auth').style.display='none';document.getElementById('app').classList.add('active');if(!window.__ffeCloudAppBooted){window.__ffeCloudAppBooted=true;bootApp();}render();}
-async function startOfflineMode(){cloudUser=null;cloudReady=false;currentUser='offline';document.getElementById('auth').style.display='none';document.getElementById('app').classList.add('active');setCloudStatus('Offline','amber');if(!window.__ffeCloudAppBooted){window.__ffeCloudAppBooted=true;bootApp();}}
-async function onCloudAuthenticated(user){cloudUser=user;cloudReady=false;currentUser=user.email||user.id;cloudStatus('Validando nuvem…','blue');try{await initializeCloudData();if(!cloudReady)return;finishCloudBoot();setupRealtime();setupCloudNetworkHooks();}catch(e){console.error(e);cloudReady=false;setCloudStatus('Erro','red');authError('Não foi possível validar a base na nuvem. Nenhuma gravação foi enviada. '+e.message);}}
-async function initializeCloudData(){const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();if(error)throw error;const localOwner=localStorage.getItem(CLOUD_OWNER_KEY),localHasData=hasFinancialData(db),localBase=getCloudBase();
-  if(data){const remote=normalizeCloudDB(data.payload);cloudBaseVersion=Number(data.version||1);
-    if(localOwner===cloudUser.id&&localBase){const localBefore=normalizeCloudDB(db);cloudBaseVersion=Number(localStorage.getItem(CLOUD_VERSION_KEY)||0);const localChanges=buildCloudOps(localBase,localBefore);if(localChanges.length){saveCloudBase(localBase);writeCloudQueue(localChanges);cloudReady=true;await processCloudQueue();if(!cloudReady)throw new Error('A fila local não foi confirmada.');}else{db=remote;saveLocalOnly();saveCloudBase(remote);cloudBaseVersion=Number(data.version||1);}}
-    else if(localHasData&&localOwner!==cloudUser.id){showMigrationChoice(remote,'Este dispositivo contém registros locais de outra sessão ou sem vínculo com esta conta.',async()=>{cloudBaseVersion=Number(data.version||1);saveCloudBase(remote);const merged=mergeLegacyLocalIntoRemote(remote,db);db=merged;saveLocalOnly();const ops=buildCloudOps(remote,db);writeCloudQueue(ops);cloudReady=true;await processCloudQueue();if(cloudReady)finishCloudBoot();});return;}
-    else {if(localHasData&&cloudStable(db)!==cloudStable(remote))downloadLocalSafetyCopy();db=remote;saveLocalOnly();saveCloudBase(remote);}
-  }else{
-    if(localHasData){if(!confirm('A conta ainda não possui base financeira na nuvem. Deseja migrar os dados deste dispositivo? Um backup JSON será baixado antes da migração.'))throw new Error('Migração inicial cancelada pelo usuário.');downloadLocalSafetyCopy();const local=normalizeCloudDB(db);const empty=normalizeCloudDB(emptyDB());cloudBaseVersion=0;saveCloudBase(empty);const ops=buildCloudOps(empty,local);writeCloudQueue(ops);cloudReady=true;await processCloudQueue();if(!cloudReady)throw new Error('Migração inicial não confirmada.');}
-    else{db=normalizeCloudDB(emptyDB());saveCloudBase(db);const {data:created,error:rpcError}=await sb.rpc('apply_family_finance_ops',{p_ops:[],p_expected_version:0});if(rpcError)throw rpcError;cloudBaseVersion=Number(created?.version||1);db=normalizeCloudDB(created?.payload||db);saveCloudBase(db);}
+function saveCloudBase(value){try{localStorage.setItem(CLOUD_BASE_KEY,JSON.stringify(value));}catch(e){console.warn('Não foi possível guardar a base de comparação:',e);}}
+function getCloudBase(){try{return JSON.parse(localStorage.getItem(CLOUD_BASE_KEY)||'null');}catch(e){return null;}}
+function setCloudQueue(value){try{localStorage.setItem(CLOUD_QUEUE_KEY,JSON.stringify({device:CLOUD_DEVICE_ID,queuedAt:new Date().toISOString(),payload:value}));localStorage.setItem(CLOUD_DIRTY_KEY,'1');}catch(e){console.error(e);}}
+function cloudMerge3(base,local,remote){
+  const merged=cloudClone(remote||emptyDB()), conflicts=[];
+  const b=base||emptyDB(), l=local||emptyDB(), r=remote||emptyDB();
+  for(const key of CLOUD_ARRAYS){
+    const keyOf=(x,i)=>String(x?.id??('__legacy__'+i+'_'+cloudStable(x)));
+    const bm=new Map((b[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const lm=new Map((l[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const rm=new Map((r[key]||[]).map((x,i)=>[keyOf(x,i),x]));
+    const out=new Map(rm);
+    const ids=new Set([...bm.keys(),...lm.keys(),...rm.keys()]);
+    for(const id of ids){
+      const bv=bm.get(id),lv=lm.get(id),rv=rm.get(id),lc=cloudStable(lv)!==cloudStable(bv),rc=cloudStable(rv)!==cloudStable(bv);
+      if(!lc)continue;
+      if(!rc){if(lv===undefined)out.delete(id);else out.set(id,cloudClone(lv));continue;}
+      if(cloudStable(lv)===cloudStable(rv))continue;
+      // Same record changed on both devices: preserve both revisions under distinct IDs.
+      if(lv!==undefined&&rv!==undefined){const copy=cloudClone(lv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:CLOUD_DEVICE_ID,detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:lv,remote:rv,preservedCopyId:copy.id});}
+      else if(lv===undefined&&rv!==undefined){const copy=cloudClone(rv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:'remote',detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:null,remote:rv,preservedCopyId:copy.id,kind:'delete-vs-edit'});}
+      else if(lv!==undefined&&rv===undefined){const copy=cloudClone(lv);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:key,device:CLOUD_DEVICE_ID,detectedAt:new Date().toISOString(),reviewRequired:true};out.set(copy.id,copy);conflicts.push({collection:key,id,local:lv,remote:null,preservedCopyId:copy.id,kind:'edit-vs-delete'});}
+    }
+    merged[key]=Array.from(out.values());
   }
-  localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));if(!localStorage.getItem(CLOUD_QUEUE_KEY))writeCloudQueue([]);cloudReady=true;
+  // For non-collection fields, merge only when one side differs from the common base.
+  for(const key of Object.keys({...b,...l,...r}))if(!CLOUD_ARRAYS.includes(key)){
+    const bc=cloudStable(b[key]),lc=cloudStable(l[key]),rc=cloudStable(r[key]);
+    if(lc!==bc&&rc===bc)merged[key]=cloudClone(l[key]);
+    else if(lc!==bc&&rc!==bc&&lc!==rc&&key!=='meta'&&key!=='settings'){
+      merged[key]=cloudClone(l[key]);conflicts.push({collection:key,id:'__document__',local:l[key],remote:r[key],kind:'document-field'});
+    }else if(key==='settings'||key==='meta')merged[key]=Object.assign({},r[key]||{},(lc!==bc?l[key]:{}));
+  }
+  merged.auth={username:'cloud-user',passwordHash:null};
+  return {payload:normalizeCloudDB(merged),conflicts};
 }
-function mergeLegacyLocalIntoRemote(remote,local){const out=normalizeCloudDB(remote),src=normalizeCloudDB(local);for(const k of CLOUD_ARRAYS){const byId=new Map(out[k].map(x=>[String(x.id),x]));for(const row of src[k]){const id=String(row.id),existing=byId.get(id);if(!existing){const copy=cloudClone(row);out[k].push(copy);byId.set(id,copy);}else if(cloudStable(existing)!==cloudStable(row)){const copy=cloudClone(row);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:id,collection:k,device:CLOUD_DEVICE_ID,detectedAt:new Date().toISOString(),reviewRequired:true,reason:'importação de base local'};out[k].push(copy);}}}return out;}
-function mergeLocalOpsOntoRemote(base,local,ops,remote){const out=normalizeCloudDB(remote),localConflicts=[];for(const op of ops){if(op.collection==='settings'||op.collection==='meta'){if(cloudStable(base[op.collection])===cloudStable(remote[op.collection]))out[op.collection]=cloudClone(op.record_data);else if(cloudStable(remote[op.collection])!==cloudStable(op.record_data))localConflicts.push({op_id:op.op_id,collection:op.collection,record_id:op.record_id,base_record:op.base_record,local_record:op.record_data,remote_record:remote[op.collection],deleted:false,device_id:CLOUD_DEVICE_ID,remote_payload:remote});continue;}const arr=out[op.collection]||[],idx=arr.findIndex(x=>String(x.id)===op.record_id),remoteRecord=idx>=0?arr[idx]:null;let applied=false;if(op.base_record===null){if(idx<0&&!op.deleted){arr.push(cloudClone(op.record_data));applied=true;}else if(idx>=0&&cloudStable(remoteRecord)===cloudStable(op.record_data))applied=true;}else if(idx>=0&&cloudStable(remoteRecord)===cloudStable(op.base_record)){if(op.deleted)arr.splice(idx,1);else arr[idx]=cloudClone(op.record_data);applied=true;}else if((op.deleted&&idx<0)||(!op.deleted&&idx>=0&&cloudStable(remoteRecord)===cloudStable(op.record_data)))applied=true;if(!applied)localConflicts.push({op_id:op.op_id,collection:op.collection,record_id:op.record_id,base_record:op.base_record,local_record:op.record_data,remote_record:remoteRecord,deleted:op.deleted,device_id:CLOUD_DEVICE_ID,remote_payload:remote});}if(localConflicts.length){const saved=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_CONFLICTS_KEY)||'[]')}catch(e){return[]}})();for(const c of localConflicts)if(!saved.some(x=>x.op_id===c.op_id))saved.push(c);localStorage.setItem(CLOUD_CONFLICTS_KEY,JSON.stringify(saved));}return out;}
-function setConflictList(conflicts,remotePayload){const all=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_CONFLICTS_KEY)||'[]')}catch(e){return[]}})();for(const c of conflicts){if(!all.some(x=>x.op_id===c.op_id))all.push({...c,remote_payload:remotePayload,created_at:new Date().toISOString()});}localStorage.setItem(CLOUD_CONFLICTS_KEY,JSON.stringify(all));showRealConflicts(all);}
-function showRealConflicts(conflicts){const boxOld=document.getElementById('cloud-real-conflict-modal');if(boxOld)boxOld.remove();const box=document.createElement('div');box.id='cloud-real-conflict-modal';box.className='cloud-conflict';box.innerHTML=`<div class="card"><h3>Conflito real — versões preservadas</h3><p class="mini">${conflicts.length} registro(s) foram alterados ou excluídos em mais de um dispositivo. As versões local e remota estão preservadas no registro de conflitos. Escolha como continuar.</p><div class="cloud-actions"><button class="btn primary" id="cloud-conflict-keep-both">Preservar versão local como cópia e manter a da nuvem</button><button class="btn" id="cloud-conflict-keep-remote">Manter somente a versão da nuvem</button><button class="btn ghost" id="cloud-conflict-export">Baixar relatório das versões</button></div></div>`;document.body.appendChild(box);
-  box.querySelector('#cloud-conflict-export').onclick=()=>downloadJSON('family-finance-conflitos-preservados',conflicts);
-  box.querySelector('#cloud-conflict-keep-both').onclick=()=>{const current=normalizeCloudDB(db);for(const c of conflicts){if(CLOUD_ARRAYS.includes(c.collection)&&c.local_record){const copy=cloudClone(c.local_record);copy.id=(crypto.randomUUID?crypto.randomUUID():uid());copy._syncConflict={originalId:c.record_id,collection:c.collection,device:c.device_id,detectedAt:new Date().toISOString(),reviewRequired:true};current[c.collection].push(copy);}else if((c.collection==='settings'||c.collection==='meta')&&c.local_record){current[c.collection]=cloudClone(c.local_record);}}db=current;saveLocalOnly();const base=getCloudBase()||normalizeCloudDB(conflicts[0]?.remote_payload||emptyDB());const pending=buildCloudOps(base,db);writeCloudQueue(pending);localStorage.removeItem(CLOUD_CONFLICTS_KEY);box.remove();setCloudStatus('Sincronizando','blue');scheduleCloudSync(50);render();};
-  box.querySelector('#cloud-conflict-keep-remote').onclick=()=>{downloadJSON('family-finance-conflitos-arquivados',conflicts);localStorage.removeItem(CLOUD_CONFLICTS_KEY);box.remove();setCloudStatus('Sincronizado','green');};}
-
-function scheduleCloudSync(delay=900){if(!cloudUser||!cloudReady||cloudApplyingRemote)return;try{const base=getCloudBase();if(base)writeCloudQueue(buildCloudOps(base,db));}catch(e){console.warn('Não foi possível persistir a fila local:',e);}if(!navigator.onLine){setCloudStatus('Offline','amber');return;}clearTimeout(cloudTimer);setCloudStatus('Sincronizando','blue');cloudTimer=setTimeout(()=>{cloudWorker=cloudWorker?cloudWorker.then(()=>processCloudQueue()):processCloudQueue();},delay);}
-async function processCloudQueue(){if(!cloudUser||!sb||!cloudReady||!navigator.onLine||cloudBusy)return;cloudBusy=true;setCloudStatus('Sincronizando','blue');try{for(let attempt=0;attempt<5;attempt++){
-    const base=getCloudBase();if(!base)throw new Error('Snapshot de referência ausente; sincronização bloqueada para evitar sobrescrita.');
-    const current=normalizeCloudDB(db);ensureCloudIds(current);const ops=buildCloudOps(base,current);if(!ops.length){writeCloudQueue([]);setCloudStatus('Sincronizado','green');return;}writeCloudQueue(ops);
-    const {data,error}=await sb.rpc('apply_family_finance_ops',{p_ops:ops,p_expected_version:cloudBaseVersion});if(error)throw error;if(!data||!data.payload)throw new Error('Resposta inválida da função de sincronização.');
-    const remote=normalizeCloudDB(data.payload),sent=current;cloudBaseVersion=Number(data.version||cloudBaseVersion);saveCloudBase(remote);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));
-    const latest=normalizeCloudDB(db);if(cloudStable(latest)!==cloudStable(sent)){const localDelta=buildCloudOps(sent,latest);db=mergeLocalOpsOntoRemote(sent,latest,localDelta,remote);saveLocalOnly();}else{db=remote;saveLocalOnly();}
-    const localConflicts=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_CONFLICTS_KEY)||'[]')}catch(e){return[]}})();const conflicts=[...(data.conflicts||[]),...localConflicts.filter(c=>c.remote_payload)];if(conflicts.length){setConflictList(conflicts,remote);writeCloudQueue([]);setCloudStatus('Conflito','amber');render();return;}
-    const pending=buildCloudOps(remote,db);if(!pending.length){writeCloudQueue([]);setCloudStatus('Sincronizado','green');render();return;}
-    saveCloudBase(remote);writeCloudQueue(pending);
-  }throw new Error('A fila continua concorrida. Ela será tentada novamente sem sobrescrever a nuvem.');
- }catch(e){console.error('Sincronização segura:',e);setCloudStatus(navigator.onLine?'Erro':'Offline',navigator.onLine?'red':'amber');}finally{cloudBusy=false;}}
-async function pullCloud(){if(!cloudUser||!sb||!navigator.onLine||cloudBusy||!cloudReady)return;try{const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();if(error)throw error;if(!data)return;const version=Number(data.version||0);if(version<=cloudBaseVersion)return;if(hasLocalCloudChanges()){scheduleCloudSync(100);return;}cloudApplyingRemote=true;db=normalizeCloudDB(data.payload);saveLocalOnly();saveCloudBase(db);cloudBaseVersion=version;localStorage.setItem(CLOUD_VERSION_KEY,String(version));render();setCloudStatus('Sincronizado','green');}catch(e){console.error(e);setCloudStatus('Erro','red');}finally{cloudApplyingRemote=false;}}
-function setupRealtime(){if(!sb||!cloudUser)return;if(cloudChannel)sb.removeChannel(cloudChannel);cloudChannel=sb.channel('family-finance-'+cloudUser.id).on('postgres_changes',{event:'*',schema:'public',table:CLOUD_TABLE,filter:'user_id=eq.'+cloudUser.id},payload=>{if(payload.eventType==='DELETE')return;const v=Number(payload.new?.version||0);if(v<=cloudBaseVersion)return;clearTimeout(cloudPullTimer);cloudPullTimer=setTimeout(()=>{if(hasLocalCloudChanges())scheduleCloudSync(150);else pullCloud();},350);}).subscribe();}
-function setupCloudNetworkHooks(){if(window.__ffeCloudNetworkHooks)return;window.__ffeCloudNetworkHooks=true;window.addEventListener('online',()=>{if(cloudUser){setCloudStatus('Sincronizando','blue');pullCloud().then(()=>scheduleCloudSync(100));}});window.addEventListener('offline',()=>setCloudStatus('Offline','amber'));window.addEventListener('storage',e=>{if(e.key===DB_KEY&&cloudUser&&!cloudApplyingRemote&&cloudReady){try{db=normalizeCloudDB(JSON.parse(e.newValue||'{}'));scheduleCloudSync(250);}catch(err){console.warn(err);}}});}
-function saveDBCloudSafe(){saveLocalOnly();}
-async function cloudSignOut(){if(!confirm('Sair da conta Supabase neste dispositivo? Os dados locais permanecerão salvos.'))return;try{if(sb)await sb.auth.signOut();}catch(e){}cloudUser=null;cloudReady=false;if(cloudChannel&&sb)sb.removeChannel(cloudChannel);location.reload();}
-function init(){loadDB();if(typeof Chart!=='undefined'){Chart.defaults.color='#8C97BE';Chart.defaults.borderColor='rgba(255,255,255,.07)';Chart.defaults.font.family="'Inter', system-ui, sans-serif";Chart.defaults.font.size=11;}renderCloudAuth();const lock=document.getElementById('btn-lock');if(lock){lock.title='Sair da conta';lock.onclick=cloudSignOut;}connectSupabase().then(async ok=>{if(!ok)return;const {data,error}=await sb.auth.getSession();if(error){console.warn(error);return;}if(data.session)await onCloudAuthenticated(data.session.user);sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){cloudUser=null;cloudReady=false;}if(event==='TOKEN_REFRESHED'&&session)cloudUser=session.user;});});}
+function scheduleCloudSync(delay=1100){
+  if(!cloudUser||!cloudReady||cloudApplyingRemote)return;
+  setCloudQueue(db);
+  if(!navigator.onLine){setCloudStatus('Offline','amber');return;}
+  clearTimeout(cloudTimer);setCloudStatus('Sincronizando','blue');
+  cloudTimer=setTimeout(()=>{cloudWorker=cloudWorker?cloudWorker.then(()=>processCloudQueue()):processCloudQueue();},delay);
+}
+async function processCloudQueue(){
+  if(!cloudUser||!sb||!cloudReady||!navigator.onLine||cloudBusy)return;
+  cloudBusy=true;setCloudStatus('Sincronizando','blue');
+  try{
+    for(let attempt=0;attempt<6;attempt++){
+      const queued=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'null')?.payload||cloudClone(db);}catch(e){return cloudClone(db);}})();
+      const {data:remote,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
+      if(error)throw error;
+      let payload=queued, nextVersion=1, conflicts=[];
+      if(remote){
+        const base=getCloudBase()||normalizeCloudDB(remote.payload);
+        if(Number(remote.version)!==cloudBaseVersion||cloudStable(remote.payload)!==cloudStable(base)){
+          const result=cloudMerge3(base,queued,normalizeCloudDB(remote.payload));payload=result.payload;conflicts=result.conflicts;
+        }
+        nextVersion=Number(remote.version)+1;
+        const saved=await sb.from(CLOUD_TABLE).update({payload,version:nextVersion,updated_at:new Date().toISOString()}).eq('user_id',cloudUser.id).eq('version',Number(remote.version)).select('version').maybeSingle();
+        if(saved.error)throw saved.error;
+        if(!saved.data)continue;
+        cloudBaseVersion=Number(saved.data.version);
+      }else{
+        const inserted=await sb.from(CLOUD_TABLE).insert({user_id:cloudUser.id,payload,version:1}).select('version').maybeSingle();
+        if(inserted.error){if(inserted.error.code==='23505')continue;throw inserted.error;}
+        cloudBaseVersion=Number(inserted.data.version||1);
+      }
+      // Preserve edits made locally while the request was in flight.
+      const latest=cloudClone(db);
+      if(cloudStable(latest)!==cloudStable(queued)){
+        const rebased=cloudMerge3(queued,latest,payload);db=rebased.payload;saveLocalOnly();setCloudQueue(db);
+      }else if(cloudStable(db)!==cloudStable(payload)){
+        cloudApplyingRemote=true;db=normalizeCloudDB(payload);saveLocalOnly();render();cloudApplyingRemote=false;
+      }
+      saveCloudBase(payload);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));localStorage.setItem(CLOUD_OWNER_KEY,cloudUser.id);
+      const stillDirty=localStorage.getItem(CLOUD_DIRTY_KEY)==='1'&&cloudStable((()=>{try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'{}').payload}catch(e){return null}})())!==cloudStable(payload);
+      if(stillDirty){setCloudStatus('Sincronizando','blue');setTimeout(()=>scheduleCloudSync(100),80);}else{localStorage.removeItem(CLOUD_DIRTY_KEY);localStorage.removeItem(CLOUD_QUEUE_KEY);setCloudStatus('Sincronizado','green');}
+      if(conflicts.length){console.warn('Conflitos de mesmo registro preservados para revisão:',conflicts);toast(`${conflicts.length} alteração(ões) no mesmo registro foram preservadas em cópias identificadas para revisão.`,'warn',7000);}
+      return;
+    }
+    throw new Error('A nuvem está recebendo muitas alterações simultâneas. A fila continuará tentando automaticamente.');
+  }catch(e){console.error('Fila de sincronização:',e);setCloudStatus(navigator.onLine?'Erro':'Offline',navigator.onLine?'red':'amber');}
+  finally{cloudBusy=false;}
+}
+async function pushCloud(){return processCloudQueue();}
+async function pullCloud(){
+  if(!cloudUser||!sb||!navigator.onLine||cloudBusy)return;
+  try{
+    const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
+    if(error)throw error;if(!data)return;
+    if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1'){scheduleCloudSync(100);return;}
+    if(Number(data.version)!==cloudBaseVersion){cloudApplyingRemote=true;db=normalizeCloudDB(data.payload);saveLocalOnly();saveCloudBase(db);cloudBaseVersion=Number(data.version);localStorage.setItem(CLOUD_VERSION_KEY,String(cloudBaseVersion));cloudApplyingRemote=false;render();}
+    setCloudStatus('Sincronizado','green');
+  }catch(e){cloudApplyingRemote=false;console.error(e);setCloudStatus('Erro','red');}
+}
+function setupRealtime(){
+  if(!sb||!cloudUser)return;
+  if(cloudChannel)sb.removeChannel(cloudChannel);
+  cloudChannel=sb.channel('family-finance-'+cloudUser.id)
+    .on('postgres_changes',{event:'*',schema:'public',table:CLOUD_TABLE,filter:'user_id=eq.'+cloudUser.id},payload=>{
+      if(payload.eventType==='DELETE')return;
+      const version=Number(payload.new?.version||0);if(!version||version===cloudBaseVersion)return;
+      clearTimeout(cloudPullTimer);cloudPullTimer=setTimeout(()=>{if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(100);else pullCloud();},450);
+    }).subscribe();
+}
+function saveDBCloudSafe(){
+  try{localStorage.setItem(DB_KEY,JSON.stringify(db));}catch(e){toast('Erro ao salvar localmente: '+e.message,'err');}
+}
+async function cloudSignOut(){
+  if(!confirm('Sair da conta Supabase neste dispositivo? Os dados locais permanecerão salvos.'))return;
+  try{if(sb)await sb.auth.signOut();}catch(e){}
+  cloudUser=null;cloudReady=false;if(cloudChannel&&sb)sb.removeChannel(cloudChannel);
+  location.reload();
+}
+function init(){
+  loadDB();
+  if(typeof Chart!=='undefined'){Chart.defaults.color='#8C97BE';Chart.defaults.borderColor='rgba(255,255,255,.07)';Chart.defaults.font.family="'Inter', system-ui, sans-serif";Chart.defaults.font.size=11;}
+  renderCloudAuth();
+  const lock=document.getElementById('btn-lock');
+  if(lock){lock.title='Sair da conta';lock.onclick=cloudSignOut;}
+  connectSupabase().then(async ok=>{
+    if(!ok)return;
+    const {data,error}=await sb.auth.getSession();
+    if(error){console.warn(error);return;}
+    if(data.session)await onCloudAuthenticated(data.session.user);
+    sb.auth.onAuthStateChange((event,session)=>{
+      if(event==='SIGNED_OUT'){cloudUser=null;cloudReady=false;}
+      if(event==='TOKEN_REFRESHED'&&session)cloudUser=session.user;
+    });
+  });
+}
 init();
 </script>
 
