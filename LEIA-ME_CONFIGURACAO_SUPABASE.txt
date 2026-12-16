@@ -1,0 +1,65 @@
+FAMILY FINANCE ERP 7.0 — SINCRONIZAÇÃO SUPABASE
+
+ARQUIVOS
+- FAMILY_FINANCE_ERP_7_0_SUPABASE.html: aplicação atualizada.
+- SUPABASE_SETUP_FAMILY_FINANCE_ERP.sql: tabela, políticas RLS e Realtime.
+
+CONFIGURAÇÃO
+1. Crie um projeto em https://supabase.com/.
+2. No painel do projeto, abra SQL Editor > New query.
+3. Abra SUPABASE_SETUP_FAMILY_FINANCE_ERP.sql, copie todo o conteúdo e execute.
+4. Em Project Settings > API (ou API Keys), copie:
+   - Project URL
+   - chave pública anon / publishable.
+   NÃO use service_role, secret key ou qualquer chave administrativa no HTML.
+5. Em Authentication > URL Configuration:
+   - Site URL: URL pública do seu GitHub Pages.
+   - Redirect URLs: adicione a URL exata do GitHub Pages e, se necessário,
+     o padrão de caminhos permitido pelo painel para esse mesmo domínio.
+6. Em Authentication > Providers > Email, mantenha Email habilitado.
+   Se a confirmação de e-mail estiver ativa, confirme a mensagem recebida antes do primeiro login.
+7. Publique FAMILY_FINANCE_ERP_7_0_SUPABASE.html no repositório GitHub Pages
+   como index.html (faça backup do arquivo atual antes de substituir).
+8. Abra o site. Na tela inicial, informe Project URL e a chave pública e salve.
+9. Crie sua conta com e-mail e senha. Entre com a mesma conta em cada dispositivo.
+
+MIGRAÇÃO DO LOCALSTORAGE
+- No primeiro login, se houver registros locais e ainda não houver linha na nuvem,
+  o sistema solicitará confirmação e baixará um backup JSON antes de migrar.
+- Se já existir uma base na nuvem e este dispositivo tiver dados locais não vinculados,
+  será exibida uma tela de conflito. Escolha conscientemente qual versão usar.
+- Não limpe o armazenamento do navegador antigo até confirmar a migração e conferir
+  receitas, despesas, contas, cartões, dívidas, investimentos, viagens e demais módulos.
+- Cada navegador/dispositivo tem seu próprio localStorage. Faça a migração a partir
+  do dispositivo que contém a base original.
+
+COMPORTAMENTO E LIMITES
+- Os registros continuam sendo salvos localmente primeiro. Online, o sistema envia
+  a base para a nuvem; offline, marca alterações pendentes e tenta sincronizar quando
+  a conexão voltar.
+- A sincronização usa controle otimista de versão. Se dois dispositivos alterarem a
+  base simultaneamente, o envio é interrompido e uma tela de conflito exige decisão.
+  A versão local é baixada como backup antes de uma escolha de substituição.
+- O Realtime recebe alterações de outros dispositivos. A publicação Realtime deve
+  estar habilitada para a tabela.
+- A senha é enviada ao Supabase Auth por HTTPS; o aplicativo não grava a senha.
+  O SDK mantém tokens de sessão no armazenamento do navegador, não a senha.
+- A chave pública pode estar no frontend; a segurança depende de RLS. Nunca publique
+  a service_role/secret key.
+- Para reduzir risco de conflitos, evite editar a mesma conta em dois dispositivos
+  simultaneamente. Esta versão sincroniza o banco como um documento JSON por usuário,
+  não faz mesclagem campo a campo de alterações simultâneas.
+- A opção “Continuar somente neste dispositivo (offline)” não sincroniza enquanto
+  não houver login Supabase.
+
+TESTES NECESSÁRIOS ANTES DO USO REAL
+1. Use uma conta de teste e cadastre registros fictícios.
+2. Abra o mesmo usuário em computador e celular.
+3. Verifique se as alterações chegam ao outro dispositivo.
+4. Desconecte a internet, crie um registro e reconecte; confirme o envio.
+5. Teste dois dispositivos alterando dados ao mesmo tempo e confira o aviso de conflito.
+6. Faça backup/exportação antes de migrar seus dados financeiros reais.
+
+A implementação foi verificada por análise estática e checagem de sintaxe JavaScript.
+Não foi possível executar testes reais no seu projeto Supabase/GitHub Pages porque
+as credenciais e o projeto pertencem a você e ainda precisam ser configurados.
