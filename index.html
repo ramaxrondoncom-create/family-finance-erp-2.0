@@ -349,22 +349,21 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   .modal-foot .btn{width:100%}
   .toolbar input[type=text],.toolbar select{min-width:0;flex:1}
 }
-/* Credit-card dashboard: compact six-indicator responsive grid. */
-.cards-kpi-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:1fr;gap:12px;margin-bottom:18px;align-items:stretch;font-family:inherit}
-.cards-kpi-grid .kpi{min-width:0;width:100%;max-width:none;min-height:122px;display:flex;flex-direction:column;padding:10px;justify-self:stretch}
-.cards-kpi-grid .kpi .lab{min-height:24px;align-items:flex-start;line-height:1.35;letter-spacing:.7px;font-size:10.5px;margin-bottom:8px}
-.cards-kpi-grid .kpi .val{font-size:20px;letter-spacing:-.4px;line-height:1.15;overflow-wrap:anywhere;margin:1px 0 3px}
-.cards-kpi-grid .kpi .foot{margin-top:3px;line-height:1.35;overflow-wrap:anywhere;font-size:11px}
+/* Credit-card dashboard: six compact cards, aligned three by two. */
+.cards-kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:1fr;gap:12px;margin-bottom:18px;align-items:stretch;font-family:inherit}
+.cards-kpi-grid .kpi{min-width:0;width:100%;max-width:none;height:112px;min-height:112px;display:flex;flex-direction:column;padding:12px;justify-self:stretch;overflow:hidden}
+.cards-kpi-grid .kpi .lab{min-height:18px;align-items:flex-start;line-height:1.3;letter-spacing:.55px;font-size:10px;margin-bottom:7px}
+.cards-kpi-grid .kpi .val{font-size:21px;letter-spacing:-.4px;line-height:1.15;overflow-wrap:anywhere;margin:2px 0}
+.cards-kpi-grid .kpi .foot{display:none}.cards-kpi-grid .kpi .kpi-caption{display:block;margin-top:5px;font-size:9px;line-height:1.2;color:var(--mut);font-weight:400;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.cards-kpi-grid .kpi-anticipations .foot{display:block;margin-top:auto;font-size:10px;line-height:1.2;color:var(--mut)}
 .cards-kpi-grid .kpi .kpi-meter{margin-top:auto;padding-top:6px}
-.cards-kpi-grid .kpi .kpi-meter-label{display:flex;justify-content:space-between;gap:5px;font-size:9.5px;color:var(--mut);line-height:1.25}
-.cards-kpi-grid .bar{height:5px;margin-top:5px}
+.cards-kpi-grid .kpi .kpi-meter-label{display:flex;justify-content:space-between;gap:5px;font-size:9px;color:var(--mut);line-height:1.2}
+.cards-kpi-grid .bar{height:5px;margin-top:5px;overflow:hidden;border-radius:99px}.cards-kpi-grid .bar i{border-radius:99px;transition:width .5s ease,background-color .35s ease}
 .cards-kpi-grid .kpi-action{width:100%;font:inherit;color:var(--txt);text-align:left;cursor:pointer}
 .cards-kpi-grid .kpi-action:hover{transform:translateY(-2px);border-color:rgba(124,92,255,.55)}
 .cards-kpi-grid .kpi-action:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
-.cards-kpi-grid .kpi .limit-alert{display:inline-flex;align-items:center;gap:4px;margin-top:5px;color:#FCA5A5;font-weight:700;font-size:10px}
-@media(max-width:1439px){.cards-kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:650px){.cards-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:360px){.cards-kpi-grid{grid-template-columns:1fr}.cards-kpi-grid .kpi{min-height:122px}}
+.cards-kpi-grid .kpi .limit-alert{display:none}
+@media(max-width:560px){.cards-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.cards-kpi-grid .kpi{height:106px;min-height:106px;padding:10px}.cards-kpi-grid .kpi .val{font-size:18px}}
+@media(max-width:360px){.cards-kpi-grid{grid-template-columns:1fr}}
 /* Debt payoff planner */
 .debt-plan-kpis{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 .debt-plan-actions{align-items:end;gap:9px}
@@ -795,7 +794,7 @@ const Engine = {
   expenses(m) {
     const tx = sum(db.transactions.filter(t =>
       t.type === 'despesa' && t.status === 'realizado' && String(t.date).slice(0, 7) === m), t => t.amount);
-    const cards = sum(db.cardPurchases.filter(p => String(p.date).slice(0, 7) === m), p => p.amount);
+    const cards = sum(db.cardPurchases.filter(p => !p.voidedAt && String(p.date).slice(0, 7) === m), p => p.amount);
     return r2(tx + cards);
   },
 
@@ -803,7 +802,7 @@ const Engine = {
     const out = [];
     db.transactions.filter(t => t.type === 'despesa' && t.status === 'realizado' && String(t.date).slice(0, 7) === m)
       .forEach(t => out.push({ ...t, source: 'conta' }));
-    db.cardPurchases.filter(p => String(p.date).slice(0, 7) === m)
+db.cardPurchases.filter(p => !p.voidedAt && String(p.date).slice(0, 7) === m)
       .forEach(p => out.push({
         id: p.id, date: p.date, description: p.description, category: p.category,
         amount: p.amount, responsible: p.responsible, establishment: p.establishment,
@@ -868,6 +867,18 @@ const Engine = {
     }
     return `${y}-${String(m).padStart(2, '0')}`;
   },
+  /** Ciclo efetivamente aberto hoje para este cartão, independente do mês global. */
+  currentCardCycle(card, asOf = todaySP()) {
+    const closeDay=Math.max(1,Math.min(31,Number(card?.closingDay)||31));
+    const [y,m]=String(asOf).slice(0,7).split('-').map(Number);
+    const closeDate=(ym,day)=>{const [cy,cm]=ym.split('-').map(Number),last=new Date(cy,cm,0).getDate();return `${ym}-${String(Math.min(day,last)).padStart(2,'0')}`;};
+    const thisMonth=`${y}-${String(m).padStart(2,'0')}`;
+    let closingDate=closeDate(thisMonth,closeDay);
+    if(String(asOf).slice(0,10)>closingDate)closingDate=closeDate(addMonths(thisMonth,1),closeDay);
+    const priorClosing=closeDate(addMonths(closingDate.slice(0,7),-1),closeDay);
+    const startDate=(()=>{const d=new Date(`${priorClosing}T12:00:00`);d.setDate(d.getDate()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;})();
+    return {cardId:card?.id,month:closingDate.slice(0,7),startDate,endDate:closingDate,closingDate};
+  },
 
   /** Valor da parcela k (0-based) de uma compra parcelada, com ajuste de centavos na 1ª. */
   installmentValue(amount, n, k) {
@@ -905,7 +916,7 @@ const Engine = {
 
   installmentPaid(purchase, installmentIndex) {
     const n = Number(purchase.installments) || 1;
-    if (installmentIndex < 0 || installmentIndex >= n) return 0;
+    if (purchase.voidedAt || installmentIndex < 0 || installmentIndex >= n) return 0;
     const due = this.installmentValue(purchase.amount, n, installmentIndex);
     return r2(Math.min(due, this.explicitPaid(purchase.id, installmentIndex) + this.legacyPaidFor(purchase, installmentIndex)));
   },
@@ -917,7 +928,7 @@ const Engine = {
   },
 
   invoiceItems(cardId, monthStr) {
-    return db.cardPurchases.filter(p => p.cardId === cardId).map(p => {
+    return db.cardPurchases.filter(p => p.cardId === cardId && !p.voidedAt).map(p => {
       const idx = monthsBetween(p.firstInvoice, monthStr);
       const n = Number(p.installments) || 1;
       if (idx < 0 || idx >= n) return null;
@@ -928,6 +939,7 @@ const Engine = {
   },
 
   purchaseOutstanding(purchase) {
+    if (purchase.voidedAt) return 0;
     const n = Number(purchase.installments) || 1;
     let total = 0;
     for (let k = 0; k < n; k++) total += this.installmentOutstanding(purchase, k);
@@ -937,7 +949,7 @@ const Engine = {
   /** Todas as parcelas ainda não pagas, inclusive parcelas futuras e vencidas. */
   openInstallments(cardId) {
     const out = [];
-    db.cardPurchases.filter(p => p.cardId === cardId).forEach(p => {
+    db.cardPurchases.filter(p => p.cardId === cardId && !p.voidedAt).forEach(p => {
       const n = Number(p.installments) || 1;
       for (let k = 0; k < n; k++) {
         const scheduled = this.installmentValue(p.amount, n, k);
@@ -970,7 +982,7 @@ const Engine = {
    * O limite só é liberado quando um pagamento real é alocado à compra/parcela. */
   cardUtilized(cardId) {
     let total = 0;
-    db.cardPurchases.filter(p => p.cardId === cardId).forEach(p => {
+    db.cardPurchases.filter(p => p.cardId === cardId && !p.voidedAt).forEach(p => {
       const n = Number(p.installments) || 1;
       for (let k = 0; k < n; k++) total += this.installmentOutstanding(p, k);
     });
@@ -2117,11 +2129,19 @@ views.cartoes = {
     const invoiceScheduledTotal = r2(sum(invoiceItemsSelected, item => item.scheduled));
     const invoicePaidTotal = r2(sum(invoiceItemsSelected, item => item.paid));
     const invoiceInstallmentsCount = invoiceItemsSelected.length;
+    const currentCycleByCard=db.cards.map(card=>({card,cycle:Engine.currentCardCycle(card)}));
+    const currentCycleItems=currentCycleByCard.flatMap(({card,cycle})=>Engine.invoiceItems(card.id,cycle.month).map(item=>({...item,card,cycle})));
+    const currentCycleScheduled=r2(sum(currentCycleItems,item=>item.scheduled));
+    const currentCyclePaid=r2(sum(currentCycleItems,item=>item.paid));
+    const currentCyclePending=r2(sum(currentCycleItems,item=>item.outstanding));
+    const currentCycleCount=currentCycleItems.length;
+    const currentCycleLabel=currentCycleByCard.length?currentCycleByCard.map(({card,cycle})=>`${esc(card.name)}: ${monthBR(cycle.month)} · ${dateBR(cycle.startDate)}–${dateBR(cycle.endDate)}`).join(' | '):'Nenhum cartão cadastrado';
     const cardLimitTotal = r2(sum(db.cards, c => num(c.limit)));
     const cardUsedTotal = Engine.cardsUtilizedTotal();
     const cardAvailableTotal = r2(sum(db.cards, c => Math.max(0, num(c.limit) - Engine.cardUtilized(c.id))));
     const cardUsePct = cardLimitTotal > 0 ? cardUsedTotal / cardLimitTotal * 100 : null;
     const cardAvailablePct = cardLimitTotal > 0 ? cardAvailableTotal / cardLimitTotal * 100 : null;
+    const cardAvailableTone = cardAvailablePct === null ? 'info' : cardAvailablePct >= 70 ? 'ok' : cardAvailablePct >= 40 ? 'info' : cardAvailablePct >= 20 ? 'warn' : 'danger';
     const cardUseTone = cardUsePct === null ? 'info' : cardUsePct <= 30 ? 'ok' : cardUsePct <= 60 ? 'info' : cardUsePct <= 80 ? 'warn' : 'danger';
     const cardUseWidth = Math.min(100, Math.max(0, cardUsePct || 0));
     const cardAvailableWidth = Math.min(100, Math.max(0, cardAvailablePct || 0));
@@ -2140,10 +2160,11 @@ views.cartoes = {
     const invoiceStatus = invoice > 0.005
       ? (M > currentMonth() ? 'Programada' : selectedOverdueTotal >= invoice - 0.005 ? 'Vencida' : selectedOverdueTotal > 0 ? 'Parcialmente vencida' : 'Em aberto')
       : invoiceInstallmentsCount ? 'Paga' : 'Sem fatura';
-    const purchasesInMonth = db.cardPurchases.filter(p => String(p.date).slice(0, 7) === M);
+    const purchasesInMonth = db.cardPurchases.filter(p => !p.voidedAt && String(p.date).slice(0, 7) === M);
     const purchasesTotal = r2(sum(purchasesInMonth, p => p.amount));
     const purchasesSingle = r2(sum(purchasesInMonth.filter(p => (Number(p.installments) || 1) <= 1), p => p.amount));
     const purchasesInstallment = r2(sum(purchasesInMonth.filter(p => (Number(p.installments) || 1) > 1), p => p.amount));
+    const anticipationSummary=cardAnticipationSummary(M);
     const hasActiveCardField = db.cards.some(c => Object.prototype.hasOwnProperty.call(c, 'active'));
     const activeCardCount = hasActiveCardField ? db.cards.filter(c => ![false, 0].includes(c.active) && !['0','false','inativo','inactive'].includes(String(c.active).toLowerCase())).length : null;
 
@@ -2173,7 +2194,7 @@ views.cartoes = {
     }).join('');
 
     const purchases = db.cardPurchases
-      .filter(p => monthsBetween(p.firstInvoice, M) >= 0 && monthsBetween(p.firstInvoice, M) < (Number(p.installments) || 1))
+      .filter(p => !p.voidedAt && monthsBetween(p.firstInvoice, M) >= 0 && monthsBetween(p.firstInvoice, M) < (Number(p.installments) || 1))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
     const rows = purchases.map(p => {
@@ -2182,7 +2203,7 @@ views.cartoes = {
       const k = monthsBetween(p.firstInvoice, M);
       return [
         dateBR(p.date),
-        `<div style="font-weight:600">${esc(p.description)}</div><div class="mini">${esc(p.category || '—')}</div>`,
+        `<div style="font-weight:600">${esc(p.description)}</div><div class="mini">${esc(p.category || '—')}${p.reconciliationStatus==='pending_review'?' · ⚠ conciliação pendente':''}</div>`,
         esc(card ? card.name : '—'),
         `${k + 1}/${n}`,
         `<div><b style="font-variant-numeric:tabular-nums">${money(Engine.installmentOutstanding(p, k))}</b><div class="mini">Original ${money(Engine.installmentValue(p.amount, n, k))} · pago ${money(Engine.installmentPaid(p, k))}</div></div>`,
@@ -2200,38 +2221,32 @@ views.cartoes = {
         <button type="button" class="kpi purple kpi-action" data-card-kpi-target="#card-detail-list" aria-label="Ver limite total e detalhamento por cartão">
           <div class="lab">💳 Limite Total dos Cartões</div>
           <div class="val">${money(cardLimitTotal)}</div>
-          <div class="foot">${db.cards.length} cartão(ões) considerado(s) · disponível ${money(cardAvailableTotal)}</div>
-          <div class="kpi-meter"><div class="kpi-meter-label"><span>Utilização do limite</span><b>${cardUsePct === null ? '—' : pctf(cardUsePct)}</b></div><div class="bar"><i class="${cardUseTone}" style="width:${cardUseWidth}%"></i></div>${limitFullyCommitted ? '<span class="limit-alert">⚠ Limite totalmente comprometido</span>' : ''}${cardLimitTotal <= 0 ? '<div class="mini" style="margin-top:5px">Sem limite cadastrado</div>' : ''}</div>
+          <div class="kpi-meter"><div class="kpi-meter-label"><span>Utilização do limite</span><b>${cardUsePct === null ? '—' : pctf(cardUsePct)}</b></div><div class="bar"><i class="${cardUseTone}" style="width:${cardUseWidth}%"></i></div></div>
         </button>
         <button type="button" class="kpi amber kpi-action" data-card-kpi-target="#card-detail-list" aria-label="Ver limite utilizado por cartão">
           <div class="lab">📊 Limite Utilizado</div>
           <div class="val">${money(cardUsedTotal)}</div>
-          <div class="foot">${cardUsePct === null ? 'Limite total não cadastrado' : `${pctf(cardUsePct)} do limite total comprometido`}</div>
           ${cardLimitTotal > 0 ? `<div class="kpi-meter"><div class="kpi-meter-label"><span>Comprometimento</span><b>${pctf(cardUsePct)}</b></div><div class="bar"><i class="${cardUseTone}" style="width:${cardUseWidth}%"></i></div></div>` : ''}
         </button>
         <button type="button" class="kpi green kpi-action" data-card-kpi-target="#card-detail-list" aria-label="Ver limite disponível por cartão">
           <div class="lab">💚 Limite Disponível</div>
           <div class="val">${money(cardAvailableTotal)}</div>
-          <div class="foot">${cardAvailablePct === null ? 'Disponibilidade não calculada sem limite' : `${pctf(cardAvailablePct)} do limite total disponível`}</div>
-          ${cardLimitTotal > 0 ? `<div class="kpi-meter"><div class="kpi-meter-label"><span>Disponível</span><b>${pctf(cardAvailablePct)}</b></div><div class="bar"><i class="ok" style="width:${cardAvailableWidth}%"></i></div></div>` : ''}
+          ${cardLimitTotal > 0 ? `<div class="kpi-meter"><div class="kpi-meter-label"><span>Disponível</span><b>${pctf(cardAvailablePct)}</b></div><div class="bar"><i class="${cardAvailableTone}" style="width:${cardAvailableWidth}%"></i></div></div>` : ''}
         </button>
         <button type="button" class="kpi red kpi-action" data-card-kpi-target="#card-purchases" aria-label="Ver faturas da competência ${esc(monthBR(M))}">
           <div class="lab">🧾 Fatura do Mês</div>
-          <div class="val">${money(invoice)}</div>
-          <div class="foot">${monthBR(M)} · ${invoiceInstallmentsCount} parcela(s) · ${invoiceStatus}</div>
-          <div class="foot">Total previsto: ${money(invoiceScheduledTotal)} · pago: ${money(invoicePaidTotal)}</div>
-          <div class="foot">Vencidas acumuladas: ${money(allOverdueTotal)}</div>
+          <div class="val">${money(currentCycleScheduled)}</div>
+          <div class="foot kpi-caption">Total das compras e parcelas do ciclo de fechamento.</div>
         </button>
         <button type="button" class="kpi blue kpi-action" data-card-kpi-target="#card-purchases" aria-label="Ver compras registradas em ${esc(monthBR(M))}">
           <div class="lab">🛒 Compras no Mês</div>
           <div class="val">${money(purchasesTotal)}</div>
-          <div class="foot">${monthBR(M)} · à vista ${money(purchasesSingle)}</div>
-          <div class="foot">Parceladas ${money(purchasesInstallment)} · ${purchasesInMonth.length} compra(s)</div>
+          <div class="foot kpi-caption">Total das compras realizadas no período.</div>
         </button>
-        <button type="button" class="kpi cyan kpi-action" data-card-kpi-target="#card-detail-list" aria-label="Ver cartões cadastrados">
-          <div class="lab">💳 Cartões Cadastrados</div>
-          <div class="val">${db.cards.length}</div>
-          <div class="foot">${activeCardCount === null ? 'Total cadastrado · status ativo não configurado' : `${activeCardCount} ativo(s) de ${db.cards.length} cadastrado(s)`}</div>
+        <button type="button" class="kpi cyan kpi-action kpi-anticipations" data-open-anticipations aria-label="Abrir histórico de pagamentos antecipados">
+          <div class="lab">💸 Pagamentos Antecipados</div>
+          <div class="val">${money(anticipationSummary.amount)}</div>
+          <div class="foot">${anticipationSummary.count} antecipação(ões) realizada(s) no mês</div>
         </button>
       </div>
 
@@ -2251,6 +2266,7 @@ views.cartoes = {
       </div>`;
   },
   after() {
+    $('[data-open-anticipations]')?.addEventListener('click',openCardAnticipations);
     $('#btn-add-card').onclick = () => openCardModal();
     $$('[data-card-kpi-target]').forEach(button => button.onclick = () => {
       const target = $(button.dataset.cardKpiTarget);
@@ -2260,19 +2276,17 @@ views.cartoes = {
     const bp = $('#btn-add-purchase');
     if (bp) bp.onclick = () => openPurchaseModal();
     $$('[data-pay-pur]').forEach(b => b.onclick = () => payPurchaseEarly(b.dataset.payPur));
-    $$('[data-edit-pur]').forEach(b => b.onclick = () => {
-      const p = db.cardPurchases.find(x => x.id === b.dataset.editPur);
-      if (p && Engine.purchaseHasPayments(p)) return toast('Esta compra já possui pagamentos. Não é possível alterar seus valores/parcelas para preservar o histórico.', 'warn', 5000);
-      openPurchaseModal(b.dataset.editPur);
-    });
+    $$('[data-edit-pur]').forEach(b => b.onclick = () => openPurchaseModal(b.dataset.editPur));
     $$('[data-del-pur]').forEach(b => b.onclick = () => {
-      const p = db.cardPurchases.find(x => x.id === b.dataset.delPur);
-      if (p && Engine.purchaseHasPayments(p)) return toast('Esta compra já possui pagamentos e não pode ser excluída para preservar o histórico.', 'warn', 5000);
-      confirmModal('Excluir compra', `Excluir <b>${esc(p.description)}</b> no valor de ${money(p.amount)}?`, () => {
-        db.cardPurchases = db.cardPurchases.filter(x => x.id !== p.id);
-        audit('DELETE', `Compra no cartão excluída: ${p.description}`);
-        saveDB(); render(); toast('Compra excluída.', 'ok');
-      }, 'Excluir', true);
+      const p=db.cardPurchases.find(x=>x.id===b.dataset.delPur);if(!p||p.voidedAt)return;
+      const pays=cardPurchasePaymentRows(p.id),paidAllocated=r2(sum(pays,pay=>sum(pay.allocations.filter(a=>a.purchaseId===p.id),a=>a.amount))),paidApprox=r2(Math.max(0,num(p.amount)-Engine.purchaseOutstanding(p)));
+      downloadLocalSafetyCopy();
+      confirmModal('Excluir/estornar compra do cartão',`Compra: <b>${esc(p.description)}</b> · valor original ${money(p.amount)}.<br>Pagamentos com alocação direta: ${pays.length} · alocado ${money(paidAllocated)} · valor quitado estimado ${money(paidApprox)}. Nenhum pagamento bancário será apagado. A compra será arquivada fora das faturas/limite, preservando o histórico e alocações.<br><br>Confirme que verificará eventual estorno/crédito junto ao emissor e que a cópia JSON de segurança foi salva. O registro financeiro do pagamento continuará no sistema para conciliação.`,()=>{
+        const before=snapshotPurchaseForAudit(p);p.voidedAt=new Date().toISOString();p.voidedSnapshot=before;p.voidedPaymentTreatment='preserved_bank_payments_manual_reconciliation_required';p.reconciliationStatus='pending_review';
+        p.revisions=p.revisions||[];p.revisions.push({at:p.voidedAt,action:'soft-delete',snapshot:before,paymentIds:pays.map(x=>x.id)});
+        audit('DELETE',`Compra arquivada/estornada: ${p.description} · ${money(p.amount)} · ${pays.length} pagamento(s) preservados`);
+        saveDB();render();toast('Compra arquivada para conciliação; pagamentos bancários foram preservados.','warn',6500);
+      },'Arquivar e conciliar',true);
     });
     $$('[data-pay-invoice]').forEach(b => b.onclick = () => payInvoice(b.dataset.payInvoice, state.month));
   }
@@ -2294,6 +2308,22 @@ function openCardModal(id) {
   });
 }
 
+function cardPurchasePaymentRows(purchaseId){return db.cardPayments.filter(pay=>(pay.allocations||[]).some(a=>a.purchaseId===purchaseId));}
+function snapshotPurchaseForAudit(p){return{id:p.id,date:p.date,cardId:p.cardId,description:p.description,establishment:p.establishment,category:p.category,amount:num(p.amount),installments:Number(p.installments)||1,firstInvoice:p.firstInvoice,responsible:p.responsible,voidedAt:p.voidedAt||null};}
+function reconcileCardPurchaseAllocations(purchase,newData,newFirstInvoice){
+  const rows=cardPurchasePaymentRows(purchase.id).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.id).localeCompare(String(b.id)));
+  const n=Math.max(1,Number(newData.installments)||1),capacity=Array.from({length:n},(_,k)=>Engine.installmentValue(newData.amount,n,k));
+  let capacityLeft=capacity.slice();const reconciliation=[];
+  rows.forEach(pay=>{
+    const old=pay.allocations.filter(a=>a.purchaseId===purchase.id),amount=r2(sum(old,a=>a.amount));
+    pay.allocationHistory=pay.allocationHistory||[];pay.allocationHistory.push({at:new Date().toISOString(),purchaseId:purchase.id,allocations:old.map(a=>({...a})),reason:'Reconciliation after purchase edit'});
+    pay.allocations=pay.allocations.filter(a=>a.purchaseId!==purchase.id);let left=amount;const added=[];
+    for(let k=0;k<n&&left>0.005;k++){const room=r2(Math.max(0,capacityLeft[k]));if(room<=0)continue;const part=r2(Math.min(room,left));if(part>0){added.push({purchaseId:purchase.id,installmentIndex:k,amount:part});capacityLeft[k]=r2(capacityLeft[k]-part);left=r2(left-part);}}
+    pay.allocations.push(...added);if(left>0.005){pay.unappliedCardCredit=r2(num(pay.unappliedCardCredit)+left);pay.unappliedCardCreditReason='Excesso de pagamento após revisão do valor/plano; requer conciliação';}
+    reconciliation.push({paymentId:pay.id,old:old.map(a=>({...a})),updated:added,unappliedCredit:left>0.005?left:0});
+  });
+  return reconciliation;
+}
 function openPurchaseModal(id) {
   if (!db.cards.length) { toast('Cadastre um cartão primeiro.', 'warn'); return; }
   const ex = id ? db.cardPurchases.find(p => p.id === id) : null;
@@ -2309,18 +2339,35 @@ function openPurchaseModal(id) {
     { name: 'establishment', label: 'Estabelecimento', type: 'text', list: 'dl-establishments', value: ex ? ex.establishment : '' }
   ];
   formModal(ex ? 'Editar compra no cartão' : 'Nova compra no cartão', fields, null, data => {
-    if (ex && Engine.purchaseHasPayments(ex)) {
-      toast('Esta compra já possui pagamentos. Não é possível alterar valor, cartão ou parcelas.', 'warn', 5000);
-      return;
-    }
     const card = db.cards.find(c => c.id === data.cardId);
     const firstInvoice = Engine.invoiceMonthFor(data.date, card ? card.closingDay : 31);
-    if (ex) { Object.assign(ex, data, { firstInvoice }); audit('UPDATE', `Compra editada: ${data.description}`); }
-    else {
-      db.cardPurchases.push({ id: uid(), ...data, firstInvoice, createdAt: new Date().toISOString() });
-      audit('CREATE', `Compra no cartão: ${data.description} — ${money(data.amount)}`);
+    const commit=()=>{
+      if(ex){
+        const before=snapshotPurchaseForAudit(ex),hadPayments=Engine.purchaseHasPayments(ex);
+        const paidEstimateBefore=r2(Math.max(0,num(ex.amount)-Engine.purchaseOutstanding(ex)));
+        const financialChange=['date','cardId','amount','installments'].some(k=>String(ex[k]??'')!==String(data[k]??''));
+        let reconciliation=[];
+        if(hadPayments&&financialChange)reconciliation=reconcileCardPurchaseAllocations(ex,data,firstInvoice);
+        const explicitNow=r2(sum(cardPurchasePaymentRows(ex.id),pay=>sum(pay.allocations.filter(a=>a.purchaseId===ex.id),a=>a.amount)));
+        const legacyPending=hadPayments&&paidEstimateBefore>explicitNow+0.005,crossCard=hadPayments&&String(before.cardId)!==String(data.cardId);
+        ex.reconciliationStatus=(legacyPending||crossCard||reconciliation.some(x=>x.unappliedCredit>0.005))?'pending_review':'reconciled';
+        ex.revisions=ex.revisions||[];ex.revisions.push({at:new Date().toISOString(),before,after:{...data,firstInvoice},paymentReconciliation:reconciliation,legacyPaymentsNeedReview:legacyPending,crossCardChangeNeedsReview:crossCard});
+        Object.assign(ex,data,{firstInvoice});audit('UPDATE',`Compra editada: ${data.description}; pagamentos preservados${ex.reconciliationStatus==='pending_review'?'; conciliação pendente':''}`);
+      }else{
+        db.cardPurchases.push({id:uid(),...data,firstInvoice,createdAt:new Date().toISOString()});
+        audit('CREATE',`Compra no cartão: ${data.description} — ${money(data.amount)}`);
+      }
+      saveDB();render();toast('Compra registrada. Pagamentos anteriores mantidos; confira eventuais créditos de conciliação.', 'ok',6000);
+    };
+    if(ex&&Engine.purchaseHasPayments(ex)){
+      const explicit=cardPurchasePaymentRows(ex.id),allocated=r2(sum(explicit,p=>sum(p.allocations.filter(a=>a.purchaseId===ex.id),a=>a.amount))),paidApprox=r2(num(ex.amount)-Engine.purchaseOutstanding(ex));
+      const legacy=paidApprox>allocated+0.005;
+      const diff=Math.max(0,r2(allocated-num(data.amount)));
+      downloadLocalSafetyCopy();
+      confirmModal('Confirmar edição com pagamentos vinculados',`Uma cópia JSON de segurança foi iniciada. A compra possui ${money(paidApprox)} pagos/aproximados. O valor atualizado será ${money(data.amount)} em ${Number(data.installments)||1} parcela(s). ${diff>0?`<br><b>Excesso potencial: ${money(diff)}</b> será preservado como crédito não aplicado no histórico do pagamento.`:''}${legacy?'<br>Há pagamentos legados sem alocação detalhada; eles serão mantidos e identificados para revisão.':''}${String(ex.cardId)!==String(data.cardId)?'<br>O cartão de origem dos pagamentos bancários não será alterado; a revisão de cartão ficará registrada no histórico da compra.':''}<br><br>Confirme somente após salvar a cópia de segurança.`,commit,'Aplicar edição',true);
+      return false;
     }
-    saveDB(); render(); toast('Compra registrada. Contabilizada na competência da compra.', 'ok');
+    commit();
   });
 }
 
@@ -2346,6 +2393,36 @@ function recordCardPayment({ cardId, monthStr, date, accountId, allocations, des
   render();
   toast(`Pagamento de ${money(amount)} registrado. Limite liberado pelo valor pago.`, 'ok', 5000);
   return true;
+}
+
+function cardAnticipationAllocations(payment){
+  const card=db.cards.find(c=>c.id===payment.cardId);if(!card||!payment.date||!Array.isArray(payment.allocations))return [];
+  const rows=[];
+  for(const a of payment.allocations){
+    const purchase=db.cardPurchases.find(p=>p.id===a.purchaseId);const k=Number(a.installmentIndex),amount=r2(num(a.amount));
+    if(!purchase||!Number.isInteger(k)||k<0||k>=(Number(purchase.installments)||1)||amount<=0)continue;
+    const invoiceMonth=addMonths(purchase.firstInvoice,k),due=debtDueDate(invoiceMonth,card.dueDay),activeCycle=Engine.currentCardCycle(card,String(payment.date).slice(0,10));
+    if(due&&invoiceMonth>activeCycle.month&&String(payment.date).slice(0,10)<due)rows.push({paymentId:payment.id,date:payment.date,cardId:card.id,cardName:card.name,purchaseId:purchase.id,description:purchase.description,installmentIndex:k,installments:Number(purchase.installments)||1,amount,invoiceMonth,dueDate:due,accountId:payment.accountId});
+  }
+  return rows;
+}
+function cardAnticipationSummary(month=state.month){
+  const payments=new Map();
+  for(const payment of db.cardPayments){if(String(payment.date||'').slice(0,7)!==month)continue;const rows=cardAnticipationAllocations(payment);if(rows.length)payments.set(String(payment.id),{payment,rows});}
+  return{amount:r2(sum([...payments.values()].flatMap(x=>x.rows),x=>x.amount)),count:payments.size,entries:[...payments.values()].flatMap(x=>x.rows)};
+}
+function openCardAnticipations(){
+  const filters={from:'',to:'',card:''};
+  const renderHistory=()=>{
+    const uniquePayments=[...new Map(db.cardPayments.map(p=>[String(p.id),p])).values()];
+    const all=uniquePayments.flatMap(cardAnticipationAllocations).filter(x=>(!filters.from||x.date>=filters.from)&&(!filters.to||x.date<=filters.to)&&(!filters.card||x.cardId===filters.card)).sort((a,b)=>String(b.date).localeCompare(String(a.date))||a.cardName.localeCompare(b.cardName));
+    const rows=all.map(x=>[dateBR(x.date),esc(x.cardName),esc(x.description),`${x.installmentIndex+1}/${x.installments}`,money(x.amount),monthBR(x.invoiceMonth),esc((db.accounts.find(a=>a.id===x.accountId)||{}).name||'—')]);
+    const body=$('#anticipation-history-body');if(!body)return;body.innerHTML=`<div class="form-grid" style="margin-bottom:12px"><div class="field"><label>Data inicial</label><input type="date" id="anticipation-from" value="${esc(filters.from)}"></div><div class="field"><label>Data final</label><input type="date" id="anticipation-to" value="${esc(filters.to)}"></div><div class="field"><label>Cartão</label><select id="anticipation-card"><option value="">Todos</option>${db.cards.map(c=>`<option value="${esc(c.id)}" ${filters.card===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div><div class="field" style="align-self:end"><button class="btn primary" id="anticipation-apply">Aplicar filtros</button> <button class="btn ghost" id="anticipation-clear">Limpar</button></div></div><p class="mini" style="margin-bottom:9px">${all.length} parcela(s) antecipada(s) · total ${money(sum(all,x=>x.amount))}</p>${tableHTML(['Data pagamento','Cartão','Compra','Parcela','Valor antecipado','Fatura original','Conta debitada'],rows,'Nenhuma antecipação para os filtros selecionados.')}`;
+    $('#anticipation-apply').onclick=()=>{const from=$('#anticipation-from').value,to=$('#anticipation-to').value;if(from&&to&&from>to)return toast('Data inicial posterior à data final.','err');filters.from=from;filters.to=to;filters.card=$('#anticipation-card').value;renderHistory();};
+    $('#anticipation-clear').onclick=()=>{filters.from='';filters.to='';filters.card='';renderHistory();};
+  };
+  $('#modal-root').innerHTML=`<div class="modal-overlay"><div class="modal wide"><div class="modal-head"><h3>💸 Histórico de pagamentos antecipados</h3><button class="icon-btn" data-close>✕</button></div><div class="modal-body" id="anticipation-history-body"></div><div class="modal-foot"><button class="btn ghost" data-close>Fechar</button></div></div></div>`;
+  $$('[data-close]').forEach(b=>b.onclick=closeModal);renderHistory();
 }
 
 function payInvoice(cardId, monthStr) {
@@ -5614,7 +5691,8 @@ init();
 </script>
 
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6a6fbfb396ed89c',t:'MTc5NzM1MzgxNA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a6fbfb396ed89c',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6a6fbfb396ed89c',t:'MTc5NzM1MzgxNA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a6fbfb396ed89c',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6b8f4469c71cb39',t:'MTc5NzU0MjI0Mg=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6b8f4469c71cb39',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body>
 </html>
 
 
