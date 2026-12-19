@@ -5045,6 +5045,16 @@ views.config = {
     ]);
 
     return `
+      <div class="card" style="margin-bottom:16px;border-color:rgba(34,197,94,.22)">
+        <div class="card-head"><h3><span class="ic">☁️</span>Sincronização</h3><small>Preferência salva somente neste dispositivo</small></div>
+        <div id="sync-control-status" class="alert info" style="margin:10px 0"></div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn" id="sync-auto-toggle" type="button"></button>
+          <button class="btn primary" id="sync-now" type="button">🔄 SINCRONIZAR AGORA</button>
+        </div>
+        <p class="mini" id="sync-last-time" style="margin-top:10px"></p>
+        <small>Com automático pausado, as alterações continuam sendo salvas neste navegador e ficam na fila até uma sincronização manual.</small>
+      </div>
       <div class="grid-2" style="margin-bottom:16px">
         <div class="card">
           <div class="card-head"><h3><span class="ic">🛡️</span>Reserva de Emergência</h3></div>
@@ -5101,6 +5111,7 @@ views.config = {
       </div>`;
   },
   after() {
+    bindCloudSyncControls();
     $('#btn-save-settings').onclick = () => {
       db.settings.reserveMonths = Number($('#cfg-reserve-months').value) || 6;
       audit('CONFIG', `Meses de reserva definidos: ${db.settings.reserveMonths}`);
@@ -5488,6 +5499,20 @@ const CLOUD_DIRTY_KEY='ffe_cloud_dirty_v1';
 const CLOUD_BASE_KEY='ffe_cloud_base_snapshot_v1';
 const CLOUD_QUEUE_KEY='ffe_cloud_queue_v1';
 const CLOUD_DEVICE_KEY='ffe_cloud_device_v1';
+const CLOUD_AUTO_KEY='ffe_cloud_auto_v1';
+const CLOUD_LAST_SYNC_KEY='ffe_cloud_last_sync_v1';
+let cloudManualRun=false;
+const cloudAutoEnabled=()=>localStorage.getItem(CLOUD_AUTO_KEY)!=='0';
+function cloudPendingCount(queue){const base=getCloudBase();if(!base||!queue)return null;let total=0;for(const k of CLOUD_ARRAYS){const old=new Map((base[k]||[]).map(x=>[String(x?.id??cloudStable(x)),cloudStable(x)])),now=new Map((queue[k]||[]).map(x=>[String(x?.id??cloudStable(x)),cloudStable(x)]));for(const id of new Set([...old.keys(),...now.keys()]))if(old.get(id)!==now.get(id))total++;}return total;}
+function bindCloudSyncControls(){
+  const status=document.getElementById('sync-control-status'),toggle=document.getElementById('sync-auto-toggle'),manual=document.getElementById('sync-now'),last=document.getElementById('sync-last-time');if(!status||!toggle||!manual)return;
+  const pending=localStorage.getItem(CLOUD_DIRTY_KEY)==='1',queue=(()=>{try{return JSON.parse(localStorage.getItem(CLOUD_QUEUE_KEY)||'{}').payload}catch(e){return null}})();
+  status.className='alert '+(pending?'warn':cloudAutoEnabled()?'success':'info');const pendingCount=cloudPendingCount(queue);status.textContent=pending?`⚠️ Alterações locais pendentes${pendingCount===null?'':` · ${pendingCount} registro(s) alterado(s) na fila`}`:cloudAutoEnabled()?'🟢 Sincronização automática ativada.':'🟠 Sincronização automática pausada.';
+  toggle.textContent=cloudAutoEnabled()?'🟢 Automático: ATIVADO':'🔴 Automático: DESATIVADO';toggle.setAttribute('aria-pressed',String(cloudAutoEnabled()));
+  last.textContent=localStorage.getItem(CLOUD_LAST_SYNC_KEY)?'✅ Última sincronização concluída: '+new Date(localStorage.getItem(CLOUD_LAST_SYNC_KEY)).toLocaleString('pt-BR'):'Ainda não há sincronização concluída registrada neste dispositivo.';
+  toggle.onclick=()=>{const next=!cloudAutoEnabled();localStorage.setItem(CLOUD_AUTO_KEY,next?'1':'0');if(!next){clearTimeout(cloudTimer);setCloudStatus('Automática pausada','amber');}else if(cloudUser&&cloudReady){if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(100);else pullCloud();}bindCloudSyncControls();};
+  manual.onclick=async()=>{if(!cloudUser||!sb||!cloudReady){toast('Conecte-se ao Supabase para sincronizar. Os dados locais permanecem salvos.','warn',5000);return;}if(!navigator.onLine){toast('Sem conexão com a internet. A fila local foi preservada.','warn',5000);return;}if(cloudBusy){toast('Uma sincronização já está em andamento.','warn');return;}cloudManualRun=true;manual.disabled=true;setCloudStatus('Sincronizando','blue');status.className='alert info';status.textContent='🔵 Sincronizando…';try{setCloudQueue(db);await processCloudQueue();if(localStorage.getItem(CLOUD_DIRTY_KEY)!=='1'){localStorage.setItem(CLOUD_LAST_SYNC_KEY,new Date().toISOString());toast('Sincronização concluída.','ok');}else toast('Sincronização não confirmada; alterações mantidas na fila local.','warn',6000);}finally{cloudManualRun=false;manual.disabled=false;bindCloudSyncControls();}};
+}
 let sb=null, cloudUser=null, cloudReady=false, cloudBusy=false, cloudTimer=null, cloudWorker=null, cloudPullTimer=null;
 let cloudBaseVersion=0, cloudChannel=null, cloudConflict=null, cloudAuthMode='login', cloudApplyingRemote=false;
 const CLOUD_ARRAYS=['accounts','transactions','bills','cards','cardPurchases','cardPayments','debts','debtPlans','inventory','inventoryMoves','shopping','budgets','assets','investments','snapshots','notifications','chat','audit','customCategories','responsibles','establishments','trips'];
@@ -5624,10 +5649,15 @@ async function onCloudAuthenticated(user){
   cloudStatus('Conectando…','blue');bootApp();
   await initializeCloudData();
   setupRealtime();
-  if(!window.__ffeCloudNetworkHooks){window.__ffeCloudNetworkHooks=true;window.addEventListener('online',()=>{if(cloudUser){setCloudStatus('Sincronizando','blue');if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(50);else pullCloud();}});window.addEventListener('offline',()=>setCloudStatus('Offline','amber'));}
+  if(!window.__ffeCloudNetworkHooks){window.__ffeCloudNetworkHooks=true;window.addEventListener('online',()=>{if(cloudUser&&cloudAutoEnabled()){setCloudStatus('Sincronizando','blue');if(localStorage.getItem(CLOUD_DIRTY_KEY)==='1')scheduleCloudSync(50);else pullCloud();}});window.addEventListener('offline',()=>setCloudStatus('Offline','amber'));}
   window.addEventListener('storage',e=>{if(e.key===DB_KEY&&cloudUser&&!cloudApplyingRemote){try{db=normalizeCloudDB(JSON.parse(e.newValue||'{}'));scheduleCloudSync(250);}catch(err){console.warn(err);}}});
 }
 async function initializeCloudData(){
+  if(!cloudAutoEnabled()){
+    // Modo manual: não baixar nem substituir o banco local durante a inicialização.
+    cloudBaseVersion=Number(localStorage.getItem(CLOUD_VERSION_KEY)||0);cloudReady=true;
+    setCloudStatus('Automática pausada','amber');render();return;
+  }
   try{
     const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
     if(error)throw error;
@@ -5708,12 +5738,13 @@ function cloudMerge3(base,local,remote){
 function scheduleCloudSync(delay=1100){
   if(!cloudUser||!cloudReady||cloudApplyingRemote)return;
   setCloudQueue(db);
-  if(!navigator.onLine){setCloudStatus('Offline','amber');return;}
+  if(!cloudAutoEnabled()){clearTimeout(cloudTimer);setCloudStatus('Automática pausada','amber');bindCloudSyncControls();return;}
+  if(!navigator.onLine){setCloudStatus('Offline','amber');bindCloudSyncControls();return;}
   clearTimeout(cloudTimer);setCloudStatus('Sincronizando','blue');
   cloudTimer=setTimeout(()=>{cloudWorker=cloudWorker?cloudWorker.then(()=>processCloudQueue()):processCloudQueue();},delay);
 }
 async function processCloudQueue(){
-  if(!cloudUser||!sb||!cloudReady||!navigator.onLine||cloudBusy)return;
+  if(!cloudUser||!sb||!cloudReady||!navigator.onLine||cloudBusy||(!cloudManualRun&&!cloudAutoEnabled()))return;
   cloudBusy=true;setCloudStatus('Sincronizando','blue');
   try{
     for(let attempt=0;attempt<6;attempt++){
@@ -5755,7 +5786,7 @@ async function processCloudQueue(){
 }
 async function pushCloud(){return processCloudQueue();}
 async function pullCloud(){
-  if(!cloudUser||!sb||!navigator.onLine||cloudBusy)return;
+  if(!cloudAutoEnabled()||!cloudUser||!sb||!navigator.onLine||cloudBusy)return;
   try{
     const {data,error}=await sb.from(CLOUD_TABLE).select('user_id,payload,version,updated_at').eq('user_id',cloudUser.id).maybeSingle();
     if(error)throw error;if(!data)return;
@@ -5805,7 +5836,7 @@ init();
 
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6a6fbfb396ed89c',t:'MTc5NzM1MzgxNA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a6fbfb396ed89c',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6c69f356e3bf61e',t:'MTc5NzY4NTU1OA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6c69f356e3bf61e',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6c6d6014814df4a',t:'MTc5NzY4NzgwMw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6c6d6014814df4a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
 
 
